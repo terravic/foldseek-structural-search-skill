@@ -585,6 +585,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Error: Invalid JSON in '{args.results_json}': {exc}", file=sys.stderr)
         return 1
 
+    if not isinstance(raw_data, dict):
+        print(
+            f"Error: Foldseek results JSON in '{args.results_json}' must be a JSON object.",
+            file=sys.stderr,
+        )
+        return 1
+
     analytics = build_alignment_analytics(raw_data)
     serialized = json.dumps(analytics, indent=2)
     if args.output:

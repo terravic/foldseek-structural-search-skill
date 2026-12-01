@@ -36,10 +36,12 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import sys
 import time
 from typing import Any
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -90,6 +92,9 @@ except ModuleNotFoundError:  # pragma: no cover - fallback for bare system Pytho
             data: bytes | None = None,
             timeout: float = 30.0,
         ) -> Any:
+            parsed = urllib.parse.urlparse(url)
+            if parsed.scheme.lower() != "https" or not parsed.netloc:
+                raise ValueError(f"Only HTTPS URLs are permitted: {url!r}")
             elapsed = time.monotonic() - self._last_call
             if elapsed < self.min_interval:
                 time.sleep(self.min_interval - elapsed)
@@ -99,7 +104,7 @@ except ModuleNotFoundError:  # pragma: no cover - fallback for bare system Pytho
                 req_headers.update(headers)
             req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
             try:
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
                     raw = resp.read().decode("utf-8")
                     return json.loads(raw)
             except urllib.error.HTTPError as exc:
@@ -207,6 +212,14 @@ def validate_databases(databases_arg: str) -> list[str]:
     return deduped
 
 
+_TICKET_ID_RE = re.compile(r"^[A-Za-z0-9._\-]{1,128}$")
+
+
+def _sanitize_header_token(value: str) -> str:
+    """Remove CR, LF, and double-quote characters from multipart header parameters."""
+    return re.sub(r'[\r\n"]+', "_", value)
+
+
 def build_multipart_payload(
     fields: dict[str, str | list[str]],
     files: dict[str, str | Path],
@@ -216,11 +229,12 @@ def build_multipart_payload(
     chunks: list[bytes] = []
 
     for field_name, raw_val in fields.items():
+        safe_field = _sanitize_header_token(str(field_name))
         values = raw_val if isinstance(raw_val, list) else [raw_val]
         for val in values:
             chunks.append(f"--{boundary}\r\n".encode("utf-8"))
             chunks.append(
-                f'Content-Disposition: form-data; name="{field_name}"\r\n\r\n'.encode(
+                f'Content-Disposition: form-data; name="{safe_field}"\r\n\r\n'.encode(
                     "utf-8"
                 )
             )
@@ -229,11 +243,12 @@ def build_multipart_payload(
     for file_field, fpath in files.items():
         path_obj = Path(fpath)
         file_bytes = path_obj.read_bytes()
-        safe_filename = path_obj.name.replace('"', "_")
+        safe_file_field = _sanitize_header_token(str(file_field))
+        safe_filename = _sanitize_header_token(path_obj.name)
         chunks.append(f"--{boundary}\r\n".encode("utf-8"))
         chunks.append(
             (
-                f'Content-Disposition: form-data; name="{file_field}"; '
+                f'Content-Disposition: form-data; name="{safe_file_field}"; '
                 f'filename="{safe_filename}"\r\n'
                 "Content-Type: application/octet-stream\r\n\r\n"
             ).encode("utf-8")
@@ -299,8 +314,11 @@ def submit_and_poll_foldseek(
             f"Unexpected Foldseek ticket response payload: {ticket_resp!r}"
         )
 
-    ticket_id = str(ticket_resp["id"])
-    status_url = f"{FOLDSEEK_API_BASE}/api/ticket/{ticket_id}"
+    ticket_id = str(ticket_resp["id"]).strip()
+    if not _TICKET_ID_RE.match(ticket_id) or ".." in ticket_id:
+        raise RuntimeError(f"Invalid Foldseek ticket identifier received: {ticket_id!r}")
+    encoded_ticket_id = urllib.parse.quote(ticket_id, safe="")
+    status_url = f"{FOLDSEEK_API_BASE}/api/ticket/{encoded_ticket_id}"
     started = time.monotonic()
 
     while True:
@@ -326,7 +344,7 @@ def submit_and_poll_foldseek(
     if finalization_wait_secs > 0:
         time.sleep(finalization_wait_secs)
 
-    result_url = f"{FOLDSEEK_API_BASE}/api/result/{ticket_id}/0"
+    result_url = f"{FOLDSEEK_API_BASE}/api/result/{encoded_ticket_id}/0"
     result_payload = http.fetch_json(result_url, timeout=120)
     if not isinstance(result_payload, dict):
         raise RuntimeError("Foldseek result endpoint did not return a JSON object.")

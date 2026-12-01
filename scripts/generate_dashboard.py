@@ -22,12 +22,15 @@
 from __future__ import annotations
 
 import argparse
+import base64
 from datetime import datetime, timezone
+import hashlib
 import html
 import json
 import logging
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from typing import Any
@@ -41,6 +44,14 @@ import visualize_alignments  # noqa: E402
 import visualize_structure  # noqa: E402
 
 LOGGER = logging.getLogger(__name__)
+
+_APP_SCRIPT_RE = re.compile(
+    r'<script\s+id="foldseek-dashboard-app"[^>]*>(.*?)</script>',
+    flags=re.DOTALL,
+)
+_TEMPLATE_TOKEN_RE = re.compile(
+    r"__DASHBOARD_TITLE__|__DASHBOARD_PAYLOAD_JSON__|__DASHBOARD_SCRIPT_CSP_HASH__"
+)
 
 FOLDSEEK_CITATION_TEXT = (
     "van Kempen, M., Kim, S.S., Tumescheit, C., Mirdita, M., Lee, J., "
@@ -117,7 +128,12 @@ def build_dashboard_payload(
             raise FileNotFoundError(
                 f"Foldseek JSON results file not found at '{results_data}'."
             )
-        raw_json = json.loads(res_path.read_text(encoding="utf-8"))
+        loaded = json.loads(res_path.read_text(encoding="utf-8"))
+        if not isinstance(loaded, dict):
+            raise ValueError(
+                f"Foldseek JSON results file '{results_data}' must contain a JSON object."
+            )
+        raw_json = loaded
     elif isinstance(results_data, dict):
         raw_json = results_data
     else:
@@ -131,7 +147,7 @@ def build_dashboard_payload(
     resolved_title = (
         title.strip()
         if title and title.strip()
-        else f"Foldseek Structural Homology Analysis - {query_meta['filename']}"
+        else "Foldseek Structural Homology"
     )
 
     payload: dict[str, Any] = {
@@ -157,7 +173,21 @@ def build_dashboard_payload(
 def _safe_json_for_script_tag(data: dict[str, Any]) -> str:
     """Serialize JSON safely for embedding inside an HTML `<script type="application/json">` tag."""
     raw = json.dumps(data, ensure_ascii=True, separators=(",", ":"))
-    return raw.replace("</", "<\\/").replace("<!--", "<\\!--")
+    return (
+        raw.replace("</", "<\\/")
+        .replace("<!--", "<\\!--")
+        .replace("-->", "--\\>")
+    )
+
+
+def compute_app_script_csp_hash(template_html: str) -> str:
+    """Compute a CSP `'sha256-...'` source token for the inline dashboard application script."""
+    match = _APP_SCRIPT_RE.search(template_html)
+    if not match:
+        return "'self'"
+    digest = hashlib.sha256(match.group(1).encode("utf-8")).digest()
+    encoded = base64.b64encode(digest).decode("ascii")
+    return f"'sha256-{encoded}'"
 
 
 def build_dashboard(
@@ -192,9 +222,16 @@ def build_dashboard(
     template_html = tpl_file.read_text(encoding="utf-8")
     escaped_title = html.escape(payload["title"], quote=True)
     safe_json = _safe_json_for_script_tag(payload)
+    script_csp_hash = compute_app_script_csp_hash(template_html)
 
-    rendered_html = template_html.replace("__DASHBOARD_TITLE__", escaped_title).replace(
-        "__DASHBOARD_PAYLOAD_JSON__", safe_json
+    replacements = {
+        "__DASHBOARD_TITLE__": escaped_title,
+        "__DASHBOARD_PAYLOAD_JSON__": safe_json,
+        "__DASHBOARD_SCRIPT_CSP_HASH__": script_csp_hash,
+    }
+    rendered_html = _TEMPLATE_TOKEN_RE.sub(
+        lambda m: replacements[m.group(0)],
+        template_html,
     )
 
     out_path = Path(output_html)

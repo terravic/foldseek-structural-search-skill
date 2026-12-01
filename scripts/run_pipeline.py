@@ -185,10 +185,47 @@ def run_pipeline(
     }
 
 
+_LOCAL_HTTP_CSP = (
+    "default-src 'none'; "
+    "script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "font-src 'self' data:; "
+    "connect-src 'self' https://search.foldseek.com https://files.rcsb.org https://alphafold.ebi.ac.uk; "
+    "base-uri 'none'; "
+    "form-action 'none'; "
+    "object-src 'none'; "
+    "frame-ancestors 'none'"
+)
+
+
+class _HardenedDashboardHandler(http.server.SimpleHTTPRequestHandler):
+    """Static file handler emitting defensive security headers and blocking directory listings."""
+
+    def end_headers(self) -> None:
+        self.send_header("Content-Security-Policy", _LOCAL_HTTP_CSP)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        super().end_headers()
+
+    def list_directory(self, path: str) -> Any:
+        self.send_error(403, "Directory listing is disabled")
+        return None
+
+
 def _serve_directory(directory: Path, port: int) -> None:
     """Serve the output directory over local HTTP for browser inspection."""
-    handler = partial(http.server.SimpleHTTPRequestHandler, directory=str(directory))
-    with socketserver.TCPServer(("127.0.0.1", port), handler) as httpd:
+    if not (1 <= port <= 65535):
+        raise ValueError(f"Invalid HTTP port {port}; expected an integer between 1 and 65535.")
+    handler = partial(_HardenedDashboardHandler, directory=str(directory))
+
+    class _ReusableTCPServer(socketserver.TCPServer):
+        allow_reuse_address = True
+
+    with _ReusableTCPServer(("127.0.0.1", port), handler) as httpd:
         print(f"Serving dashboard at http://127.0.0.1:{port}/dashboard.html (Ctrl+C to stop)")
         try:
             httpd.serve_forever()

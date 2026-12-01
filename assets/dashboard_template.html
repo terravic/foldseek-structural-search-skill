@@ -4,8 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="Foldseek 3D protein structure alignment, residue conservation depth, and twilight-zone homology dashboard.">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src __DASHBOARD_SCRIPT_CSP_HASH__; style-src 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://search.foldseek.com https://files.rcsb.org https://alphafold.ebi.ac.uk; base-uri 'none'; form-action 'none'; object-src 'none';">
   <title>__DASHBOARD_TITLE__</title>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/3Dmol/2.4.2/3Dmol-min.js"></script>
   <style>
     :root,
     [data-theme="light"] {
@@ -13,17 +14,24 @@
       --bg-surface: #FFFFFF;
       --bg-muted: #F5F5F4;
       --border-token: #E7E5E4;
-      --border-focus: #A8A29E;
+      --border-focus: #78716C;
+      --control-border: #78716C;
+      --focus-ring: #4338CA;
       --text-primary: #1C1917;
-      --text-secondary: #787774;
+      --text-secondary: #57534E;
       --grid-line: #E7E5E4;
       --viz-teal: #0D9488;
       --viz-amber: #D97706;
       --viz-indigo: #4F46E5;
       --viz-emerald: #059669;
       --viz-rose: #E11D48;
+      --text-teal: #0F766E;
+      --text-amber: #B45309;
+      --text-indigo: #4338CA;
+      --text-emerald: #047857;
+      --text-rose: #BE123C;
       --row-hover: #F5F5F4;
-      --row-active: rgba(13, 148, 136, 0.08);
+      --row-active: rgba(13, 148, 136, 0.10);
       --viewer-surface: #FFFFFF;
     }
 
@@ -32,7 +40,9 @@
       --bg-surface: #16171D;
       --bg-muted: #1D1F27;
       --border-token: #292A30;
-      --border-focus: #52545E;
+      --border-focus: #71737E;
+      --control-border: #71737E;
+      --focus-ring: #818CF8;
       --text-primary: #ECE8E2;
       --text-secondary: #9A9895;
       --grid-line: #292A30;
@@ -41,8 +51,13 @@
       --viz-indigo: #4F46E5;
       --viz-emerald: #059669;
       --viz-rose: #E11D48;
+      --text-teal: #2DD4BF;
+      --text-amber: #F59E0B;
+      --text-indigo: #818CF8;
+      --text-emerald: #34D399;
+      --text-rose: #FB7185;
       --row-hover: #1D1F27;
-      --row-active: rgba(13, 148, 136, 0.16);
+      --row-active: rgba(13, 148, 136, 0.18);
       --viewer-surface: #16171D;
     }
 
@@ -61,16 +76,51 @@
       -webkit-font-smoothing: antialiased;
     }
 
+    .skip-link {
+      position: absolute;
+      left: -9999px;
+      top: 8px;
+      z-index: 100;
+      padding: 8px 12px;
+      background-color: var(--bg-surface);
+      color: var(--text-primary);
+      border: 2px solid var(--focus-ring);
+      border-radius: 5px;
+      font-size: 12px;
+      font-weight: 600;
+      text-decoration: none;
+    }
+
+    .skip-link:focus {
+      left: 12px;
+    }
+
+    a:focus-visible,
+    button:focus-visible,
+    select:focus-visible,
+    input:focus-visible,
+    [tabindex="0"]:focus-visible,
+    .scatter-node:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
+    }
+
     .mono {
       font-family: "DejaVu Sans Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       font-variant-numeric: tabular-nums;
       font-feature-settings: "tnum" 1, "zero" 1;
     }
 
-    .bento-page {
+    .page-shell {
       max-width: 1600px;
       margin: 0 auto;
       padding: 16px 20px 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .bento-page {
       display: grid;
       grid-template-columns: repeat(12, minmax(0, 1fr));
       gap: 12px;
@@ -83,10 +133,9 @@
       overflow: hidden;
     }
 
-    /* Tier 1A: Header Bar */
+    /* Tier 1A: Single-Row Header Bar & Workspace Actions */
     .header-cell {
-      grid-column: 1 / -1;
-      padding: 12px 16px;
+      padding: 10px 16px;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
@@ -98,14 +147,14 @@
       display: flex;
       flex-wrap: wrap;
       align-items: baseline;
-      gap: 16px;
+      gap: 14px;
     }
 
     .header-main h1 {
       margin: 0;
       font-family: "Instrument Serif", Georgia, serif;
       font-weight: 400;
-      font-size: 26px;
+      font-size: 24px;
       line-height: 1.1;
       letter-spacing: -0.01em;
       color: var(--text-primary);
@@ -115,7 +164,7 @@
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 14px;
+      gap: 10px;
       font-size: 12px;
       color: var(--text-secondary);
     }
@@ -126,16 +175,16 @@
     }
 
     .sep {
-      color: var(--border-token);
+      color: var(--control-border);
       user-select: none;
     }
 
-    /* Segmented Theme Control */
+    /* Segmented Icon Theme Control */
     .theme-segmented {
       display: inline-flex;
       align-items: center;
       background-color: var(--bg-muted);
-      border: 1px solid var(--border-token);
+      border: 1px solid var(--control-border);
       border-radius: 6px;
       padding: 2px;
       gap: 2px;
@@ -146,16 +195,19 @@
       background: transparent;
       border: 1px solid transparent;
       border-radius: 4px;
+      width: 26px;
       height: 24px;
-      padding: 0 8px;
+      padding: 0;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      font-family: "DejaVu Sans Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 11px;
-      font-weight: 500;
       color: var(--text-secondary);
       cursor: pointer;
+    }
+
+    .theme-mode-btn svg {
+      display: block;
+      flex-shrink: 0;
     }
 
     .theme-mode-btn:hover {
@@ -164,7 +216,7 @@
 
     .theme-mode-btn.active {
       background-color: var(--bg-surface);
-      border-color: var(--border-token);
+      border-color: var(--control-border);
       color: var(--text-primary);
     }
 
@@ -215,8 +267,8 @@
       text-overflow: ellipsis;
     }
 
-    .metric-emerald { color: var(--viz-emerald); }
-    .metric-indigo { color: var(--viz-indigo); }
+    .metric-emerald { color: var(--text-emerald); }
+    .metric-indigo { color: var(--text-indigo); }
 
     /* Shared Flat Section Header & Controls */
     .cell-head {
@@ -266,17 +318,16 @@
       line-height: 1.2;
       color: var(--text-primary);
       background-color: var(--bg-surface);
-      border: 1px solid var(--border-token);
+      border: 1px solid var(--control-border);
       border-radius: 5px;
       height: 26px;
       padding: 0 8px;
-      outline: none;
     }
 
     select:focus,
     input[type="text"]:focus,
     button.ctrl-btn:focus-visible {
-      border-color: var(--border-focus);
+      border-color: var(--focus-ring);
     }
 
     button.ctrl-btn {
@@ -292,14 +343,79 @@
       background-color: var(--bg-muted);
     }
 
+    button.ctrl-btn:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
     button.ctrl-btn.is-on {
-      border-color: var(--viz-teal);
-      color: var(--viz-teal);
+      border-color: var(--text-teal);
+      color: var(--text-teal);
+      font-weight: 600;
     }
 
     button.ctrl-btn.accent-action {
-      border-color: var(--viz-indigo);
-      color: var(--viz-indigo);
+      border-color: var(--text-indigo);
+      color: var(--text-indigo);
+    }
+
+    /* Accessible Modal Dialog */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 80;
+      background-color: rgba(13, 14, 17, 0.62);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+
+    .modal-backdrop[hidden] {
+      display: none;
+    }
+
+    .modal-dialog {
+      background-color: var(--bg-surface);
+      border: 1px solid var(--control-border);
+      border-radius: 8px;
+      max-width: 480px;
+      width: 100%;
+      padding: 18px 20px;
+      color: var(--text-primary);
+    }
+
+    .modal-title {
+      margin: 0 0 8px;
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .modal-body {
+      margin: 0 0 16px;
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--text-secondary);
+    }
+
+    .modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+
+    .state-tag {
+      font-family: "DejaVu Sans Mono", ui-monospace, monospace;
+      font-size: 10px;
+      font-weight: 600;
+      margin-left: 4px;
+    }
+
+    .seq-legend {
+      font-size: 10.5px;
+      color: var(--text-secondary);
+      margin-bottom: 4px;
     }
 
     /* Tier 2: Spatial Structure (5 cols) + Conservation & Coverage (7 cols) */
@@ -400,7 +516,7 @@
     button.mode-chip-btn {
       appearance: none;
       background: transparent;
-      border: 1px solid var(--border-token);
+      border: 1px solid var(--control-border);
       border-radius: 4px;
       padding: 2px 7px;
       font-size: 11px;
@@ -410,7 +526,7 @@
 
     button.mode-chip-btn:hover {
       color: var(--text-primary);
-      border-color: var(--border-focus);
+      border-color: var(--focus-ring);
     }
 
     .viewer-readout {
@@ -454,14 +570,15 @@
     }
 
     button.mode-chip-btn.has-selection {
-      border-color: var(--viz-rose);
-      color: var(--viz-rose);
+      border-color: var(--text-rose);
+      color: var(--text-rose);
+      font-weight: 600;
     }
 
     button.mode-chip-btn.has-selection:hover {
       background-color: var(--bg-muted);
-      border-color: var(--viz-rose);
-      color: var(--viz-rose);
+      border-color: var(--text-rose);
+      color: var(--text-rose);
     }
 
     .tracks-pane {
@@ -483,9 +600,9 @@
 
     .track-line {
       display: grid;
-      grid-template-columns: 34px 128px 1fr 70px;
+      grid-template-columns: 32px 118px 36px 1fr 68px;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
       padding: 3px 6px;
       border-radius: 4px;
       cursor: pointer;
@@ -497,7 +614,7 @@
 
     .track-line.selected {
       background-color: var(--row-active);
-      outline: 1px solid var(--viz-rose);
+      outline: 1px solid var(--text-rose);
     }
 
     .track-rk {
@@ -512,6 +629,13 @@
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+    }
+
+    .track-code {
+      font-size: 10px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      text-align: center;
     }
 
     .track-axis {
@@ -633,20 +757,32 @@
       border-radius: 2px;
     }
 
+    .seq-res-char[data-ss="H"] {
+      color: var(--text-teal);
+      text-decoration: underline;
+    }
+
+    .seq-res-char[data-ss="E"] {
+      color: var(--text-indigo);
+      font-weight: 700;
+    }
+
     .seq-res-char:hover,
     .seq-res-char.active {
       background-color: var(--row-active);
-      outline: 1px solid var(--viz-teal);
+      outline: 1px solid var(--text-teal);
     }
 
     .load-status-msg {
       font-size: 11.5px;
-      color: var(--viz-teal);
+      color: var(--text-teal);
+      font-weight: 500;
     }
 
     .load-status-msg.is-err,
     .load-status-msg.is-error {
-      color: var(--viz-rose);
+      color: var(--text-rose);
+      font-weight: 600;
     }
 
     /* Tier 3: Scatter Plot (7 cols) + DB / Family Distribution Tables (5 cols) */
@@ -800,7 +936,7 @@
 
     .range-ctrl input[type="range"] {
       width: 78px;
-      accent-color: var(--viz-teal);
+      accent-color: var(--text-teal);
     }
 
     .records-scroll {
@@ -886,8 +1022,8 @@
       flex-shrink: 0;
     }
 
-    .val-critical { color: var(--viz-rose); font-weight: 600; }
-    .val-validated { color: var(--viz-emerald); font-weight: 500; }
+    .val-critical { color: var(--text-rose); font-weight: 600; }
+    .val-validated { color: var(--text-emerald); font-weight: 600; }
     .val-nominal { color: var(--text-primary); }
 
     .cov-inline {
@@ -914,7 +1050,6 @@
 
     /* Tier 5: Provenance Footer */
     .footer-cell {
-      grid-column: 1 / -1;
       padding: 11px 16px;
       font-size: 11.5px;
       color: var(--text-secondary);
@@ -924,12 +1059,12 @@
     }
 
     .footer-cell a {
-      color: var(--viz-teal);
-      text-decoration: none;
+      color: var(--text-teal);
+      text-decoration: underline;
     }
 
     .footer-cell a:hover {
-      text-decoration: underline;
+      color: var(--text-primary);
     }
 
     #floating-tooltip {
@@ -937,7 +1072,7 @@
       pointer-events: none;
       z-index: 40;
       background-color: var(--bg-surface);
-      border: 1px solid var(--border-focus);
+      border: 1px solid var(--control-border);
       border-radius: 5px;
       padding: 7px 9px;
       font-size: 11.5px;
@@ -948,316 +1083,332 @@
   </style>
 </head>
 <body>
-  <main class="bento-page">
-    <!-- Tier 1A: Header -->
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+  <div class="page-shell">
+    <!-- Tier 1A: Single-Row Header Banner & Workspace Actions -->
     <header class="cell header-cell">
       <div class="header-main">
         <h1 id="dashboard-heading">__DASHBOARD_TITLE__</h1>
         <div class="header-telemetry mono">
           <span>File <strong id="hdr-filename"></strong></span>
-          <span class="sep">|</span>
+          <span class="sep" aria-hidden="true">|</span>
           <span>Mode <strong>3diaa</strong></span>
-          <span class="sep">|</span>
-          <span>UTC <span id="hdr-timestamp"></span></span>
-          <span class="load-status-msg" id="hdr-load-status"></span>
+          <span class="load-status-msg" id="hdr-load-status" role="status" aria-live="polite"></span>
         </div>
       </div>
-      <div class="header-actions">
+      <nav class="header-actions" aria-label="Workspace actions">
         <input type="file" id="input-pdb-file" accept=".pdb,.ent,.cif,.mmcif" style="display:none;" aria-label="Load local PDB or mmCIF coordinate file">
         <input type="file" id="input-json-file" accept=".json" style="display:none;" aria-label="Load Foldseek alignment JSON file">
         <button type="button" class="ctrl-btn" id="btn-load-pdb" title="Load a local .pdb, .cif, or .mmcif file on demand">Load PDB / CIF</button>
         <button type="button" class="ctrl-btn" id="btn-load-json" title="Attach a Foldseek results .json file to the active structure">Load Hits JSON</button>
-        <button type="button" class="ctrl-btn accent-action" id="btn-run-foldseek" title="Submit the active structure to Foldseek API on demand">Search Foldseek</button>
+        <button type="button" class="ctrl-btn accent-action" id="btn-run-foldseek" title="Submit the active structure to Foldseek API after confirmation">Search Foldseek</button>
         <button type="button" class="ctrl-btn" id="btn-restore-session" style="display:none;" title="Restore initial bundled structure and alignments">Restore Default</button>
         <div class="theme-segmented" role="group" aria-label="Theme Mode">
-          <button type="button" id="theme-btn-light" class="theme-mode-btn" title="Light Theme" aria-label="Light Theme" data-theme-mode="light" aria-pressed="false">Light</button>
-          <button type="button" id="theme-btn-dark" class="theme-mode-btn" title="Dark Theme" aria-label="Dark Theme" data-theme-mode="dark" aria-pressed="false">Dark</button>
-          <button type="button" id="theme-btn-system" class="theme-mode-btn" title="System Theme" aria-label="System Theme" data-theme-mode="system" aria-pressed="true">System</button>
+          <button type="button" id="theme-btn-light" class="theme-mode-btn" title="Light Theme" aria-label="Light Theme" data-theme-mode="light" aria-pressed="false">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <circle cx="8" cy="8" r="3"></circle>
+              <path d="M8 1.5v1.8M8 12.7v1.8M1.5 8h1.8M12.7 8h1.8M3.4 3.4l1.3 1.3M11.3 11.3l1.3 1.3M12.6 3.4l-1.3 1.3M4.7 11.3l-1.3 1.3"></path>
+            </svg>
+          </button>
+          <button type="button" id="theme-btn-dark" class="theme-mode-btn" title="Dark Theme" aria-label="Dark Theme" data-theme-mode="dark" aria-pressed="false">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8a5.5 5.5 0 1 0 7 7z"></path>
+            </svg>
+          </button>
+          <button type="button" id="theme-btn-system" class="theme-mode-btn" title="System Theme" aria-label="System Theme" data-theme-mode="system" aria-pressed="true">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <rect x="2" y="2.5" width="12" height="8.5" rx="1.2"></rect>
+              <path d="M6 13.5h4M8 11v2.5"></path>
+            </svg>
+          </button>
         </div>
-      </div>
+      </nav>
     </header>
 
-    <!-- Tier 1B: 6 Flat KPI Telemetry Cells -->
-    <section class="cell kpi-cell" aria-label="Query Length">
-      <span class="kpi-label">Query Length</span>
-      <span class="kpi-metric" id="kpi-query-len">--</span>
-      <span class="kpi-sub" id="kpi-query-meta">--</span>
-    </section>
-    <section class="cell kpi-cell" aria-label="Mean B-Factor or pLDDT">
-      <span class="kpi-label">Mean B-Factor / pLDDT</span>
-      <span class="kpi-metric" id="kpi-bfactor">--</span>
-      <span class="kpi-sub" id="kpi-bfactor-range">--</span>
-    </section>
-    <section class="cell kpi-cell" aria-label="Total Structural Hits">
-      <span class="kpi-label" id="kpi-lbl-3">Structural Hits</span>
-      <span class="kpi-metric" id="kpi-total-hits">0</span>
-      <span class="kpi-sub" id="kpi-dbs-searched">--</span>
-    </section>
-    <section class="cell kpi-cell" aria-label="Validated Fold Matches">
-      <span class="kpi-label" id="kpi-lbl-4">Validated Fold (Prob &ge; 0.90)</span>
-      <span class="kpi-metric metric-emerald" id="kpi-high-conf">0</span>
-      <span class="kpi-sub" id="kpi-sub-4">Global topology confidence</span>
-    </section>
-    <section class="cell kpi-cell" aria-label="Remote Twilight-Zone Homologs">
-      <span class="kpi-label" id="kpi-lbl-5">Twilight Zone (&lt;30% Seq ID)</span>
-      <span class="kpi-metric metric-indigo" id="kpi-twilight">0</span>
-      <span class="kpi-sub" id="kpi-sub-5">Prob &ge; 0.80 remote homologs</span>
-    </section>
-    <section class="cell kpi-cell" aria-label="Top Ranked Structural Match">
-      <span class="kpi-label" id="kpi-lbl-6">Top Match (Rank 1)</span>
-      <span class="kpi-metric" id="kpi-best-acc">--</span>
-      <span class="kpi-sub" id="kpi-best-eval">--</span>
-    </section>
+    <main id="main-content" class="bento-page" tabindex="-1">
+      <!-- Tier 1B: 6 Flat KPI Telemetry Cells -->
+      <section class="cell kpi-cell" aria-label="Query Length">
+        <span class="kpi-label">Query Length</span>
+        <span class="kpi-metric" id="kpi-query-len">--</span>
+        <span class="kpi-sub" id="kpi-query-meta">--</span>
+      </section>
+      <section class="cell kpi-cell" aria-label="Mean B-Factor or pLDDT">
+        <span class="kpi-label">Mean B-Factor / pLDDT</span>
+        <span class="kpi-metric" id="kpi-bfactor">--</span>
+        <span class="kpi-sub" id="kpi-bfactor-range">--</span>
+      </section>
+      <section class="cell kpi-cell" aria-label="Total Structural Hits">
+        <span class="kpi-label" id="kpi-lbl-3">Structural Hits</span>
+        <span class="kpi-metric" id="kpi-total-hits">0</span>
+        <span class="kpi-sub" id="kpi-dbs-searched">--</span>
+      </section>
+      <section class="cell kpi-cell" aria-label="Validated Fold Matches">
+        <span class="kpi-label" id="kpi-lbl-4">Validated Fold (Prob &ge; 0.90)</span>
+        <span class="kpi-metric metric-emerald" id="kpi-high-conf">0</span>
+        <span class="kpi-sub" id="kpi-sub-4">Global topology confidence</span>
+      </section>
+      <section class="cell kpi-cell" aria-label="Remote Twilight-Zone Homologs">
+        <span class="kpi-label" id="kpi-lbl-5">Twilight Zone (&lt;30% Seq ID)</span>
+        <span class="kpi-metric metric-indigo" id="kpi-twilight">0</span>
+        <span class="kpi-sub" id="kpi-sub-5">Prob &ge; 0.80 remote homologs</span>
+      </section>
+      <section class="cell kpi-cell" aria-label="Top Ranked Structural Match">
+        <span class="kpi-label" id="kpi-lbl-6">Top Match (Rank 1)</span>
+        <span class="kpi-metric" id="kpi-best-acc">--</span>
+        <span class="kpi-sub" id="kpi-best-eval">--</span>
+      </section>
 
-    <!-- Tier 2 Left: 3D Molecular Coordinate View -->
-    <section class="cell structure-cell" id="structure-drop-zone" aria-label="Structural Data Diagram">
-      <div class="cell-head">
-        <h2 class="cell-title">Structural Data Diagram</h2>
-        <div class="inline-controls">
-          <button type="button" class="ctrl-btn" id="btn-card-load-pdb" title="Open a .pdb or .cif structure file">Open .PDB</button>
-          <button type="button" class="mode-chip-btn mono" id="viewer-mode-label" title="Toggle 3D rendering engine">3D Coordinates</button>
-        </div>
-      </div>
-      <div class="sub-toolbar">
-        <label class="ctrl-label" for="select-repr">
-          <span>Style</span>
-          <select id="select-repr">
-            <option value="cartoon_sticks" selected>Cartoon + Sidechains</option>
-            <option value="cartoon">Cartoon Ribbon</option>
-            <option value="surface">Surface + Cartoon</option>
-            <option value="stick">Ball &amp; Stick</option>
-            <option value="sphere">Spacefill (VDW)</option>
-          </select>
-        </label>
-        <label class="ctrl-label" for="select-color">
-          <span>Color</span>
-          <select id="select-color">
-            <option value="spectrum" selected>N-to-C Spectrum</option>
-            <option value="ss">Secondary Structure</option>
-            <option value="bfactor">B-Factor / pLDDT</option>
-            <option value="conservation">Alignment Depth</option>
-            <option value="chain">Chain / Heteroatom</option>
-          </select>
-        </label>
-        <button type="button" class="ctrl-btn" id="btn-spin-toggle">Spin</button>
-        <button type="button" class="ctrl-btn" id="btn-reset-camera">Reset</button>
-        <button type="button" class="ctrl-btn" id="btn-clear-highlight">Clear Selection</button>
-        <button type="button" class="ctrl-btn accent-action" id="btn-load-target-3d" style="display:none;">Overlay Target CIF</button>
-      </div>
-      <div class="viewer-viewport">
-        <div id="mol-viewer" role="img" aria-label="3D macromolecular coordinate viewer"></div>
-        <canvas id="software-viewport" aria-label="3D macromolecular structure viewport"></canvas>
-        <div class="viewer-legend mono" id="viewer-color-legend" aria-live="polite"></div>
-      </div>
-      <div class="viewer-readout mono">
-        <span id="viewer-selection-status">Query: full chain (drag to orbit, drop .pdb/.cif to inspect)</span>
-        <span id="target-overlay-status"></span>
-      </div>
-    </section>
-
-    <!-- Tier 2 Right: 1D Residue Profile + Alignment Coverage / Structure Details Inspector -->
-    <section class="cell coverage-cell" aria-label="Residue Conservation and Structure Details">
-      <div class="cell-head">
-        <h2 class="cell-title" id="inspector-cell-title">Residue Conservation &amp; Alignment Coverage Map</h2>
-        <div class="inline-controls">
-          <label class="ctrl-label" for="select-inspector-mode">
-            <span>View</span>
-            <select id="select-inspector-mode">
-              <option value="alignments" selected>Alignment Coverage</option>
-              <option value="structure">Structure Details</option>
-            </select>
-          </label>
-          <label class="ctrl-label" for="select-profile-metric">
-            <span>Profile</span>
-            <select id="select-profile-metric">
-              <option value="depth" selected>Alignment Depth</option>
-              <option value="bfactor">B-Factor / pLDDT + SS</option>
-            </select>
-          </label>
-          <label class="ctrl-label" id="wrap-track-color" for="select-track-color">
-            <span>Track</span>
-            <select id="select-track-color">
-              <option value="regime" selected>Homology Regime</option>
-              <option value="prob">Probability Threshold</option>
-            </select>
-          </label>
-        </div>
-      </div>
-      <div class="depth-pane">
-        <div class="pane-strip-head mono">
-          <span id="lbl-profile-caption">Residue Depth Profile (1..<span id="lbl-qlen">0</span>)</span>
-          <div class="pane-strip-actions">
-            <span id="lbl-peak-depth">Peak: 0 hits</span>
-            <button type="button" class="mode-chip-btn mono" id="btn-reset-profile" title="Reset profile highlight and restore full 3D coloring" aria-label="Reset profile highlight">Reset</button>
+      <!-- Tier 2 Left: 3D Molecular Coordinate View -->
+      <section class="cell structure-cell" id="structure-drop-zone" aria-label="Structural Data Diagram">
+        <div class="cell-head">
+          <h2 class="cell-title">Structural Data Diagram</h2>
+          <div class="inline-controls">
+            <button type="button" class="ctrl-btn" id="btn-card-load-pdb" title="Open a .pdb or .cif structure file">Open .PDB</button>
+            <button type="button" class="mode-chip-btn mono" id="viewer-mode-label" title="Toggle 3D rendering engine">3D Coordinates</button>
           </div>
         </div>
-        <svg id="depth-svg" width="100%" height="88" viewBox="0 0 680 88" preserveAspectRatio="none" role="img" aria-label="Per-residue profile" title="Click to highlight residue window in 3D; click highlighted region or Reset to clear"></svg>
-      </div>
-      <div class="tracks-pane" id="tracks-pane-wrap">
-        <div class="pane-strip-head mono">
-          <span>Query Interval Tracks (qStartPos-qEndPos)</span>
-          <span id="lbl-track-count">0 shown</span>
-        </div>
-        <div class="tracks-scroll mono" id="tracks-container"></div>
-      </div>
-      <div class="struct-details-pane" id="struct-details-pane">
-        <div class="struct-details-scroll mono">
-          <div class="struct-kv-grid" id="struct-kv-grid"></div>
-          <div class="struct-subhead">Chain Inventory (click chain to highlight in 3D)</div>
-          <table class="compact-mono-table" aria-label="Chain Inventory">
-            <thead>
-              <tr>
-                <th>Chain</th>
-                <th class="num">Span</th>
-                <th class="num">Residues</th>
-                <th class="num">Heavy Atoms</th>
-                <th class="num">Mean B/pLDDT</th>
-                <th class="num">H / E / C</th>
-              </tr>
-            </thead>
-            <tbody id="struct-chains-tbody"></tbody>
-          </table>
-          <div class="struct-subhead">Secondary Structure Elements (click segment to zoom in 3D)</div>
-          <table class="compact-mono-table" aria-label="Secondary Structure Elements">
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>Element</th>
-                <th>Chain</th>
-                <th class="num">Span</th>
-                <th class="num">Len</th>
-                <th class="num">Mean B</th>
-                <th>Sequence</th>
-              </tr>
-            </thead>
-            <tbody id="struct-sse-tbody"></tbody>
-          </table>
-          <div class="struct-subhead">Primary Sequence (click residue to locate in 3D)</div>
-          <div class="seq-viewer-box" id="struct-seq-box"></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Tier 3 Left: Homology Landscape Scatter Plot -->
-    <section class="cell scatter-cell" aria-label="Homology Landscape Scatter Plot">
-      <div class="cell-head">
-        <h2 class="cell-title">Homology Landscape</h2>
-        <div class="inline-controls">
-          <label class="ctrl-label" for="select-scatter-y">
-            <span>Y-Axis</span>
-            <select id="select-scatter-y">
-              <option value="neg_log10_evalue" selected>-log10(E-value)</option>
-              <option value="prob">Probability (Prob)</option>
+        <div class="sub-toolbar">
+          <label class="ctrl-label" for="select-repr">
+            <span>Style</span>
+            <select id="select-repr">
+              <option value="cartoon_sticks" selected>Cartoon + Sidechains</option>
+              <option value="cartoon">Cartoon Ribbon</option>
+              <option value="surface">Surface + Cartoon</option>
+              <option value="stick">Ball &amp; Stick</option>
+              <option value="sphere">Spacefill (VDW)</option>
             </select>
           </label>
+          <label class="ctrl-label" for="select-color">
+            <span>Color</span>
+            <select id="select-color">
+              <option value="spectrum" selected>N-to-C Spectrum</option>
+              <option value="ss">Secondary Structure</option>
+              <option value="bfactor">B-Factor / pLDDT</option>
+              <option value="conservation">Alignment Depth</option>
+              <option value="chain">Chain / Heteroatom</option>
+            </select>
+          </label>
+          <button type="button" class="ctrl-btn" id="btn-spin-toggle" aria-pressed="false">Spin</button>
+          <button type="button" class="ctrl-btn" id="btn-reset-camera">Reset</button>
+          <button type="button" class="ctrl-btn" id="btn-clear-highlight">Clear Selection</button>
+          <button type="button" class="ctrl-btn accent-action" id="btn-load-target-3d" style="display:none;">Overlay Target CIF</button>
         </div>
-      </div>
-      <div class="scatter-body">
-        <svg id="scatter-svg" width="100%" height="260" viewBox="0 0 700 260" role="img" aria-label="Sequence identity versus alignment significance scatter plot"></svg>
-        <div class="series-key">
-          <span class="key-item"><span class="key-dot" style="background:#0D9488;"></span>High-Identity (&ge;30% ID, Prob &ge;0.80)</span>
-          <span class="key-item"><span class="key-dot" style="background:#4F46E5;"></span>Twilight Zone (&lt;30% ID, Prob &ge;0.80)</span>
-          <span class="key-item"><span class="key-dot" style="background:#D97706;"></span>Local / Partial Motif (0.50-0.79)</span>
-          <span class="key-item"><span class="key-dot" style="background:#E11D48;"></span>Low Confidence (&lt;0.50)</span>
+        <div class="viewer-viewport">
+          <div id="mol-viewer" role="img" aria-label="3D macromolecular coordinate viewer"></div>
+          <canvas id="software-viewport" tabindex="0" role="img" aria-label="3D macromolecular structure viewport. Use arrow keys to rotate, plus or minus to zoom, zero to reset."></canvas>
+          <div class="viewer-legend mono" id="viewer-color-legend" aria-live="polite"></div>
         </div>
-      </div>
-    </section>
+        <div class="viewer-readout mono">
+          <span id="viewer-selection-status" aria-live="polite">Query: full chain (drag or arrow keys to orbit, drop .pdb/.cif to inspect)</span>
+          <span id="target-overlay-status" aria-live="polite"></span>
+        </div>
+      </section>
 
-    <!-- Tier 3 Right: Database & Protein Family Distribution -->
-    <section class="cell dist-cell" aria-label="Database and Functional Family Distribution">
-      <div class="cell-head">
-        <h2 class="cell-title">Database &amp; Annotation Distribution</h2>
-        <span class="cell-meta">Click row to filter</span>
-      </div>
-      <div class="dist-section">
-        <table class="compact-mono-table" aria-label="Searched Database Distribution">
-          <thead>
-            <tr>
-              <th>Database</th>
-              <th class="num">Hits</th>
-              <th class="num">Mean Prob</th>
-              <th class="num">Share</th>
-            </tr>
-          </thead>
-          <tbody id="db-dist-tbody"></tbody>
-        </table>
-      </div>
-      <div class="dist-section">
-        <table class="compact-mono-table" aria-label="Functional Annotation Clusters">
-          <thead>
-            <tr>
-              <th>Annotation Cluster</th>
-              <th class="num">Hits</th>
-              <th class="num">Mean Prob</th>
-              <th class="num">Share</th>
-            </tr>
-          </thead>
-          <tbody id="cluster-dist-tbody"></tbody>
-        </table>
-      </div>
-    </section>
-
-    <!-- Tier 4: Full-Width Monospaced Structural Alignment Records -->
-    <section class="cell records-cell" aria-label="Structural Alignment Records">
-      <div class="cell-head">
-        <h2 class="cell-title">Structural Alignment Records</h2>
-        <div class="inline-controls">
-          <span class="cell-meta mono" id="table-count-label">0 / 0 records</span>
-          <button type="button" class="ctrl-btn" id="btn-export-csv">Export CSV</button>
-          <button type="button" class="ctrl-btn" id="btn-export-md">Export Markdown</button>
+      <!-- Tier 2 Right: 1D Residue Profile + Alignment Coverage / Structure Details Inspector -->
+      <section class="cell coverage-cell" id="sec-conservation" aria-label="Residue Conservation and Structure Details">
+        <div class="cell-head">
+          <h2 class="cell-title" id="inspector-cell-title">Residue Conservation &amp; Alignment Coverage Map</h2>
+          <div class="inline-controls">
+            <label class="ctrl-label" for="select-inspector-mode">
+              <span>View</span>
+              <select id="select-inspector-mode">
+                <option value="alignments" selected>Alignment Coverage</option>
+                <option value="structure">Structure Details</option>
+              </select>
+            </label>
+            <label class="ctrl-label" for="select-profile-metric">
+              <span>Profile</span>
+              <select id="select-profile-metric">
+                <option value="depth" selected>Alignment Depth</option>
+                <option value="bfactor">B-Factor / pLDDT + SS</option>
+              </select>
+            </label>
+            <label class="ctrl-label" id="wrap-track-color" for="select-track-color">
+              <span>Track</span>
+              <select id="select-track-color">
+                <option value="regime" selected>Homology Regime</option>
+                <option value="prob">Probability Threshold</option>
+              </select>
+            </label>
+          </div>
         </div>
-      </div>
-      <div class="filter-strip">
-        <input type="text" id="filter-search" placeholder="Search accession, protein description, or organism..." aria-label="Filter alignment records">
-        <label class="ctrl-label" for="filter-database">
-          <span>DB</span>
-          <select id="filter-database">
-            <option value="ALL">All</option>
-          </select>
-        </label>
-        <label class="ctrl-label" for="filter-regime">
-          <span>Regime</span>
-          <select id="filter-regime">
-            <option value="ALL">All</option>
-            <option value="High-Identity Homolog">High-Identity</option>
-            <option value="Remote Structural Homolog (Twilight Zone)">Twilight Zone</option>
-            <option value="Local / Partial Motif Match">Local / Partial Motif</option>
-            <option value="Low Confidence">Low Confidence</option>
-          </select>
-        </label>
-        <label class="range-ctrl mono" for="filter-min-prob">
-          <span>Prob &ge; <strong id="lbl-min-prob">0.00</strong></span>
-          <input type="range" id="filter-min-prob" min="0" max="1" step="0.05" value="0">
-        </label>
-        <label class="range-ctrl mono" for="filter-min-qcov">
-          <span>Q-Cov &ge; <strong id="lbl-min-qcov">0%</strong></span>
-          <input type="range" id="filter-min-qcov" min="0" max="100" step="5" value="0">
-        </label>
-        <button type="button" class="ctrl-btn" id="btn-reset-filters">Reset</button>
-      </div>
-      <div class="records-scroll">
-        <table class="records-table" id="hits-table">
-          <thead>
-            <tr>
-              <th class="num" data-sort="rank">Rank</th>
-              <th data-sort="accession">Accession</th>
-              <th data-sort="description">Target Annotation</th>
-              <th data-sort="database">DB</th>
-              <th class="num" data-sort="q_start">Q-Span</th>
-              <th class="num" data-sort="t_start">T-Span</th>
-              <th class="num" data-sort="q_cov_pct">Q-Cov</th>
-              <th class="num" data-sort="prob">Prob</th>
-              <th class="num" data-sort="evalue">E-value</th>
-              <th class="num" data-sort="seq_identity_pct">Seq ID</th>
-              <th class="num" data-sort="aln_len">Aln Len</th>
-              <th class="num" data-sort="score">Score</th>
-              <th data-sort="homology_regime">Regime</th>
-            </tr>
-          </thead>
-          <tbody id="hits-tbody"></tbody>
-        </table>
-      </div>
-    </section>
+        <div class="depth-pane">
+          <div class="pane-strip-head mono">
+            <span id="lbl-profile-caption">Residue Depth Profile (1..<span id="lbl-qlen">0</span>)</span>
+            <div class="pane-strip-actions">
+              <span id="lbl-peak-depth">Peak: 0 hits</span>
+              <button type="button" class="mode-chip-btn mono" id="btn-reset-profile" title="Reset profile highlight and restore full 3D coloring" aria-label="Reset profile highlight">Reset</button>
+            </div>
+          </div>
+          <svg id="depth-svg" width="100%" height="88" viewBox="0 0 680 88" preserveAspectRatio="none" tabindex="0" role="img" aria-label="Per-residue profile. Click or use left and right arrow keys to inspect residue windows." title="Click to highlight residue window in 3D; click highlighted region or Reset to clear"></svg>
+        </div>
+        <div class="tracks-pane" id="tracks-pane-wrap">
+          <div class="pane-strip-head mono">
+            <span>Query Interval Tracks (qStartPos-qEndPos)</span>
+            <span id="lbl-track-count">0 shown</span>
+          </div>
+          <div class="tracks-scroll mono" id="tracks-container"></div>
+        </div>
+        <div class="struct-details-pane" id="struct-details-pane">
+          <div class="struct-details-scroll mono">
+            <div class="struct-kv-grid" id="struct-kv-grid"></div>
+            <h3 class="struct-subhead">Chain Inventory (select chain to highlight in 3D)</h3>
+            <table class="compact-mono-table" aria-label="Chain Inventory">
+              <thead>
+                <tr>
+                  <th>Chain</th>
+                  <th class="num">Span</th>
+                  <th class="num">Residues</th>
+                  <th class="num">Heavy Atoms</th>
+                  <th class="num">Mean B/pLDDT</th>
+                  <th class="num">H / E / C</th>
+                </tr>
+              </thead>
+              <tbody id="struct-chains-tbody"></tbody>
+            </table>
+            <h3 class="struct-subhead">Secondary Structure Elements (select segment to zoom in 3D)</h3>
+            <table class="compact-mono-table" aria-label="Secondary Structure Elements">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Element</th>
+                  <th>Chain</th>
+                  <th class="num">Span</th>
+                  <th class="num">Len</th>
+                  <th class="num">Mean B</th>
+                  <th>Sequence</th>
+                </tr>
+              </thead>
+              <tbody id="struct-sse-tbody"></tbody>
+            </table>
+            <h3 class="struct-subhead">Primary Sequence (select residue to locate in 3D)</h3>
+            <div class="seq-legend">Codes: H = Helix (underlined), E = Strand (bold), C = Coil (regular)</div>
+            <div class="seq-viewer-box" id="struct-seq-box"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tier 3 Left: Homology Landscape Scatter Plot -->
+      <section class="cell scatter-cell" id="sec-landscape" aria-label="Homology Landscape Scatter Plot">
+        <div class="cell-head">
+          <h2 class="cell-title">Homology Landscape</h2>
+          <div class="inline-controls">
+            <label class="ctrl-label" for="select-scatter-y">
+              <span>Y-Axis</span>
+              <select id="select-scatter-y">
+                <option value="neg_log10_evalue" selected>-log10(E-value)</option>
+                <option value="prob">Probability (Prob)</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="scatter-body">
+          <svg id="scatter-svg" width="100%" height="260" viewBox="0 0 700 260" role="img" aria-label="Sequence identity versus alignment significance scatter plot"></svg>
+          <div class="series-key">
+            <span class="key-item"><span class="key-dot" style="background:#0D9488;" aria-hidden="true"></span>[HI] High-Identity (&ge;30% ID, Prob &ge;0.80)</span>
+            <span class="key-item"><span class="key-dot" style="background:#4F46E5;" aria-hidden="true"></span>[TW] Twilight Zone (&lt;30% ID, Prob &ge;0.80)</span>
+            <span class="key-item"><span class="key-dot" style="background:#D97706;" aria-hidden="true"></span>[MT] Local / Partial Motif (0.50-0.79)</span>
+            <span class="key-item"><span class="key-dot" style="background:#E11D48;" aria-hidden="true"></span>[LO] Low Confidence (&lt;0.50)</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tier 3 Right: Database & Protein Family Distribution -->
+      <section class="cell dist-cell" aria-label="Database and Functional Family Distribution">
+        <div class="cell-head">
+          <h2 class="cell-title">Database &amp; Annotation Distribution</h2>
+          <span class="cell-meta">Select row to filter</span>
+        </div>
+        <div class="dist-section">
+          <table class="compact-mono-table" aria-label="Searched Database Distribution">
+            <thead>
+              <tr>
+                <th>Database</th>
+                <th class="num">Hits</th>
+                <th class="num">Mean Prob</th>
+                <th class="num">Share</th>
+              </tr>
+            </thead>
+            <tbody id="db-dist-tbody"></tbody>
+          </table>
+        </div>
+        <div class="dist-section">
+          <table class="compact-mono-table" aria-label="Functional Annotation Clusters">
+            <thead>
+              <tr>
+                <th>Annotation Cluster</th>
+                <th class="num">Hits</th>
+                <th class="num">Mean Prob</th>
+                <th class="num">Share</th>
+              </tr>
+            </thead>
+            <tbody id="cluster-dist-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Tier 4: Full-Width Monospaced Structural Alignment Records -->
+      <section class="cell records-cell" id="sec-records" aria-label="Structural Alignment Records">
+        <div class="cell-head">
+          <h2 class="cell-title">Structural Alignment Records</h2>
+          <div class="inline-controls">
+            <span class="cell-meta mono" id="table-count-label" aria-live="polite">0 / 0 records</span>
+            <button type="button" class="ctrl-btn" id="btn-export-csv">Export CSV</button>
+            <button type="button" class="ctrl-btn" id="btn-export-md">Export Markdown</button>
+          </div>
+        </div>
+        <div class="filter-strip">
+          <input type="text" id="filter-search" placeholder="Search accession, protein description, or organism..." aria-label="Filter alignment records">
+          <label class="ctrl-label" for="filter-database">
+            <span>DB</span>
+            <select id="filter-database">
+              <option value="ALL">All</option>
+            </select>
+          </label>
+          <label class="ctrl-label" for="filter-regime">
+            <span>Regime</span>
+            <select id="filter-regime">
+              <option value="ALL">All</option>
+              <option value="High-Identity Homolog">High-Identity</option>
+              <option value="Remote Structural Homolog (Twilight Zone)">Twilight Zone</option>
+              <option value="Local / Partial Motif Match">Local / Partial Motif</option>
+              <option value="Low Confidence">Low Confidence</option>
+            </select>
+          </label>
+          <label class="range-ctrl mono" for="filter-min-prob">
+            <span>Prob &ge; <strong id="lbl-min-prob">0.00</strong></span>
+            <input type="range" id="filter-min-prob" min="0" max="1" step="0.05" value="0">
+          </label>
+          <label class="range-ctrl mono" for="filter-min-qcov">
+            <span>Q-Cov &ge; <strong id="lbl-min-qcov">0%</strong></span>
+            <input type="range" id="filter-min-qcov" min="0" max="100" step="5" value="0">
+          </label>
+          <button type="button" class="ctrl-btn" id="btn-reset-filters">Reset</button>
+        </div>
+        <div class="records-scroll">
+          <table class="records-table" id="hits-table">
+            <thead>
+              <tr>
+                <th class="num" data-sort="rank" data-label="Rank" tabindex="0" aria-sort="ascending">Rank [ASC]</th>
+                <th data-sort="accession" data-label="Accession" tabindex="0" aria-sort="none">Accession</th>
+                <th data-sort="description" data-label="Target Annotation" tabindex="0" aria-sort="none">Target Annotation</th>
+                <th data-sort="database" data-label="DB" tabindex="0" aria-sort="none">DB</th>
+                <th class="num" data-sort="q_start" data-label="Q-Span" tabindex="0" aria-sort="none">Q-Span</th>
+                <th class="num" data-sort="t_start" data-label="T-Span" tabindex="0" aria-sort="none">T-Span</th>
+                <th class="num" data-sort="q_cov_pct" data-label="Q-Cov" tabindex="0" aria-sort="none">Q-Cov</th>
+                <th class="num" data-sort="prob" data-label="Prob" tabindex="0" aria-sort="none">Prob</th>
+                <th class="num" data-sort="evalue" data-label="E-value" tabindex="0" aria-sort="none">E-value</th>
+                <th class="num" data-sort="seq_identity_pct" data-label="Seq ID" tabindex="0" aria-sort="none">Seq ID</th>
+                <th class="num" data-sort="aln_len" data-label="Aln Len" tabindex="0" aria-sort="none">Aln Len</th>
+                <th class="num" data-sort="score" data-label="Score" tabindex="0" aria-sort="none">Score</th>
+                <th data-sort="homology_regime" data-label="Regime" tabindex="0" aria-sort="none">Regime</th>
+              </tr>
+            </thead>
+            <tbody id="hits-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
 
     <!-- Tier 5: Provenance & Licensing Footer -->
     <footer class="cell footer-cell">
@@ -1272,12 +1423,23 @@
         <span id="ftr-disclaimer"></span>
       </div>
     </footer>
-  </main>
+  </div>
+
+  <div id="confirm-modal-backdrop" class="modal-backdrop" hidden>
+    <div id="confirm-modal" class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title" aria-describedby="confirm-modal-body">
+      <h2 id="confirm-modal-title" class="modal-title">Confirm External Data Transfer</h2>
+      <p id="confirm-modal-body" class="modal-body"></p>
+      <div class="modal-actions">
+        <button type="button" class="ctrl-btn" id="confirm-modal-cancel">Cancel</button>
+        <button type="button" class="ctrl-btn accent-action" id="confirm-modal-ok">Confirm</button>
+      </div>
+    </div>
+  </div>
 
   <div id="floating-tooltip" role="tooltip"></div>
 
   <script id="foldseek-dashboard-payload" type="application/json">__DASHBOARD_PAYLOAD_JSON__</script>
-  <script>
+  <script id="foldseek-dashboard-app">
     (function () {
       "use strict";
 
@@ -1297,6 +1459,13 @@
         "Remote Structural Homolog (Twilight Zone)": "Twilight Zone",
         "Local / Partial Motif Match": "Partial Motif",
         "Low Confidence": "Low Confidence"
+      };
+
+      var REGIME_CODE = {
+        "High-Identity Homolog": "[HI]",
+        "Remote Structural Homolog (Twilight Zone)": "[TW]",
+        "Local / Partial Motif Match": "[MT]",
+        "Low Confidence": "[LO]"
       };
 
       var hasInitialHits = !!(DASHBOARD_DATA.hits && DASHBOARD_DATA.hits.length);
@@ -1395,7 +1564,22 @@
         }
       }
 
-      /* ---------------- Utilities ---------------- */
+      /* ---------------- Utilities, Security Guards & Modal Focus Trap ---------------- */
+      var ALLOWED_TARGET_HOSTS = {
+        "files.rcsb.org": true,
+        "alphafold.ebi.ac.uk": true
+      };
+      var ALLOWED_PROVENANCE_HOSTS = {
+        "search.foldseek.com": true,
+        "github.com": true
+      };
+      var ALLOWED_REGIMES = {
+        "High-Identity Homolog": true,
+        "Remote Structural Homolog (Twilight Zone)": true,
+        "Local / Partial Motif Match": true,
+        "Low Confidence": true
+      };
+
       var tooltipEl = document.getElementById("floating-tooltip");
       function showTooltip(evt, htmlStr) {
         tooltipEl.innerHTML = htmlStr;
@@ -1413,7 +1597,111 @@
           .replace(/&/g, "&amp;")
           .replace(/</g, "&lt;")
           .replace(/>/g, "&gt;")
-          .replace(/"/g, "&quot;");
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+      function isSafeHttpsUrl(rawUrl, allowedHostsMap) {
+        if (typeof rawUrl !== "string" || !rawUrl.trim()) { return false; }
+        try {
+          var parsed = new URL(rawUrl.trim());
+          if (parsed.protocol !== "https:") { return false; }
+          if (allowedHostsMap && !allowedHostsMap[parsed.hostname.toLowerCase()]) {
+            return false;
+          }
+          return true;
+        } catch (_err) {
+          return false;
+        }
+      }
+      function safeInt(val, fallback) {
+        var n = parseInt(val, 10);
+        return isFinite(n) ? n : (fallback || 0);
+      }
+      function safeNum(val, fallback) {
+        var n = Number(val);
+        return isFinite(n) ? n : (fallback || 0);
+      }
+      function csvSafeCell(val) {
+        var s = String(val == null ? "" : val);
+        if (/^[=+\-@\t\r]/.test(s)) {
+          s = "'" + s;
+        }
+        return '"' + s.replace(/"/g, '""') + '"';
+      }
+      function bindActivate(el, handler) {
+        if (!el) { return; }
+        el.addEventListener("click", handler);
+        el.addEventListener("keydown", function (e) {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            handler(e);
+          }
+        });
+      }
+
+      var modalActiveConfirm = null;
+      var modalReturnFocus = null;
+      function closeConsentModal() {
+        var backdrop = document.getElementById("confirm-modal-backdrop");
+        if (!backdrop || backdrop.hidden) { return; }
+        backdrop.hidden = true;
+        modalActiveConfirm = null;
+        if (modalReturnFocus && typeof modalReturnFocus.focus === "function") {
+          modalReturnFocus.focus();
+        }
+        modalReturnFocus = null;
+      }
+      function openConsentModal(opts) {
+        var backdrop = document.getElementById("confirm-modal-backdrop");
+        var titleEl = document.getElementById("confirm-modal-title");
+        var bodyEl = document.getElementById("confirm-modal-body");
+        var okBtn = document.getElementById("confirm-modal-ok");
+        var cancelBtn = document.getElementById("confirm-modal-cancel");
+        if (!backdrop || !titleEl || !bodyEl || !okBtn || !cancelBtn) { return; }
+        modalReturnFocus = document.activeElement;
+        titleEl.textContent = opts.title || "Confirm External Data Transfer";
+        bodyEl.textContent = opts.body || "";
+        okBtn.textContent = opts.confirmLabel || "Confirm";
+        modalActiveConfirm = typeof opts.onConfirm === "function" ? opts.onConfirm : null;
+        backdrop.hidden = false;
+        cancelBtn.focus();
+      }
+      function bindConsentModal() {
+        var backdrop = document.getElementById("confirm-modal-backdrop");
+        var dialog = document.getElementById("confirm-modal");
+        var okBtn = document.getElementById("confirm-modal-ok");
+        var cancelBtn = document.getElementById("confirm-modal-cancel");
+        if (!backdrop || !dialog || !okBtn || !cancelBtn) { return; }
+
+        cancelBtn.addEventListener("click", closeConsentModal);
+        okBtn.addEventListener("click", function () {
+          var cb = modalActiveConfirm;
+          closeConsentModal();
+          if (cb) { cb(); }
+        });
+        backdrop.addEventListener("click", function (e) {
+          if (e.target === backdrop) { closeConsentModal(); }
+        });
+        dialog.addEventListener("keydown", function (e) {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            closeConsentModal();
+            return;
+          }
+          if (e.key === "Tab") {
+            var focusables = [cancelBtn, okBtn];
+            var first = focusables[0];
+            var last = focusables[focusables.length - 1];
+            if (e.shiftKey && document.activeElement === first) {
+              e.preventDefault();
+              last.focus();
+            } else if (!e.shiftKey && document.activeElement === last) {
+              e.preventDefault();
+              first.focus();
+            }
+          }
+        });
       }
 
       /* ---------------- Color & 3D Macromolecular Geometry Engine ---------------- */
@@ -2128,14 +2416,16 @@
         bindSoftwareViewport(fb);
 
         var hasWebGL = false;
-        try {
-          var probe = document.createElement("canvas");
-          hasWebGL = !!(
-            window.WebGLRenderingContext &&
-            (probe.getContext("webgl") || probe.getContext("experimental-webgl"))
-          );
-        } catch (_e) {
-          hasWebGL = false;
+        if (typeof window.$3Dmol !== "undefined") {
+          try {
+            var probe = document.createElement("canvas");
+            hasWebGL = !!(
+              window.WebGLRenderingContext &&
+              (probe.getContext("webgl") || probe.getContext("experimental-webgl"))
+            );
+          } catch (_e) {
+            hasWebGL = false;
+          }
         }
 
         if (typeof window.$3Dmol !== "undefined" && hasWebGL) {
@@ -2712,13 +3002,14 @@
         window.highlightResidueRange(hit.q_start, hit.q_end, hit.accession + " (" + hit.database + ")");
 
         var btnLoad = document.getElementById("btn-load-target-3d");
-        if (hit.target_structure_url) {
+        if (isSafeHttpsUrl(hit.target_structure_url, ALLOWED_TARGET_HOSTS)) {
           btnLoad.style.display = "inline-flex";
           btnLoad.setAttribute("data-url", hit.target_structure_url);
-          btnLoad.setAttribute("data-fmt", hit.target_structure_format || "cif");
-          btnLoad.setAttribute("data-acc", hit.accession);
+          btnLoad.setAttribute("data-fmt", hit.target_structure_format === "pdb" ? "pdb" : "cif");
+          btnLoad.setAttribute("data-acc", String(hit.accession || "target"));
         } else {
           btnLoad.style.display = "none";
+          btnLoad.removeAttribute("data-url");
         }
 
         var filtered = getFilteredHits();
@@ -2735,7 +3026,6 @@
         state.structDetails = sd;
 
         document.getElementById("hdr-filename").textContent = q.filename;
-        document.getElementById("hdr-timestamp").textContent = DASHBOARD_DATA.generated_at_utc;
 
         document.getElementById("kpi-query-len").textContent = k.query_len + " aa";
         document.getElementById("kpi-query-meta").textContent =
@@ -2783,10 +3073,17 @@
 
         document.getElementById("lbl-qlen").textContent = String(k.query_len);
 
-        document.getElementById("ftr-citation").textContent = DASHBOARD_DATA.provenance.citation_text;
-        document.getElementById("ftr-foldseek-url").href = DASHBOARD_DATA.provenance.foldseek_url;
-        document.getElementById("ftr-github-url").href = DASHBOARD_DATA.provenance.github_url;
-        document.getElementById("ftr-disclaimer").textContent = DASHBOARD_DATA.provenance.disclaimer;
+        var prov = DASHBOARD_DATA.provenance || {};
+        document.getElementById("ftr-citation").textContent = String(prov.citation_text || "");
+        var safeFoldseekUrl = isSafeHttpsUrl(prov.foldseek_url, ALLOWED_PROVENANCE_HOSTS)
+          ? prov.foldseek_url
+          : "https://search.foldseek.com/search";
+        var safeGithubUrl = isSafeHttpsUrl(prov.github_url, ALLOWED_PROVENANCE_HOSTS)
+          ? prov.github_url
+          : "https://github.com/steineggerlab/foldseek";
+        document.getElementById("ftr-foldseek-url").href = safeFoldseekUrl;
+        document.getElementById("ftr-github-url").href = safeGithubUrl;
+        document.getElementById("ftr-disclaimer").textContent = String(prov.disclaimer || "");
       }
 
       /* ---------------- Filter & Sort Engine ---------------- */
@@ -2833,7 +3130,7 @@
         var captionEl = document.getElementById("lbl-profile-caption");
         if (captionEl) {
           captionEl.innerHTML = (useBFactor ? "B-Factor / pLDDT &amp; SS Ribbon" : "Residue Depth Profile") +
-            ' (1..<span id="lbl-qlen">' + nPts + "</span>)";
+            ' (1..<span id="lbl-qlen">' + safeInt(nPts, 0) + "</span>)";
         }
 
         if (!nPts) {
@@ -2845,15 +3142,15 @@
         var W = 680, H = 88, padL = 32, padR = 10, padT = useBFactor ? 18 : 8, padB = 18;
         var pW = W - padL - padR, pH = H - padT - padB;
         var grid = state.resolvedTheme === "dark" ? "#292A30" : "#E7E5E4";
-        var txt = state.resolvedTheme === "dark" ? "#9A9895" : "#787774";
+        var txt = state.resolvedTheme === "dark" ? "#9A9895" : "#57534E";
 
         var out = [];
         out.push('<line x1="' + padL + '" y1="' + (padT + pH) + '" x2="' + (W - padR) + '" y2="' + (padT + pH) + '" stroke="' + grid + '" stroke-width="1"/>');
         out.push('<line x1="' + padL + '" y1="' + padT + '" x2="' + (W - padR) + '" y2="' + padT + '" stroke="' + grid + '" stroke-dasharray="2,3" stroke-width="1"/>');
 
         if (state.highlightRange) {
-          var firstRes = trace.length ? trace[0].res : 1;
-          var lastRes = trace.length ? trace[trace.length - 1].res : nPts;
+          var firstRes = trace.length ? safeInt(trace[0].res, 1) : 1;
+          var lastRes = trace.length ? safeInt(trace[trace.length - 1].res, nPts) : nPts;
           var spanRes = Math.max(1, lastRes - firstRes + 1);
           var rx1 = padL + Math.max(0, Math.min(1, (state.highlightRange.start - firstRes) / spanRes)) * pW;
           var rx2 = padL + Math.max(0, Math.min(1, (state.highlightRange.end - firstRes + 1) / spanRes)) * pW;
@@ -2867,7 +3164,7 @@
           var hi = Math.max(100, Math.ceil(maxB));
           if (hi <= lo) { hi = lo + 1; }
           document.getElementById("lbl-peak-depth").textContent =
-            "Mean: " + (q.mean_bfactor || 0).toFixed(1) + " | H:#0D9488 E:#4F46E5";
+            "Mean: " + safeNum(q.mean_bfactor, 0).toFixed(1) + " | H:Helix E:Strand";
 
           // Secondary structure ribbon strip along y=4..12
           out.push('<line x1="' + padL + '" y1="8" x2="' + (padL + pW) + '" y2="8" stroke="' + txt + '" stroke-opacity="0.45" stroke-width="1.5"/>');
@@ -2900,7 +3197,7 @@
           var path = "M " + padL + " " + (padT + pH);
           for (var i = 0; i < nPts; i++) {
             var px = padL + ((i + 0.5) / nPts) * pW;
-            var py = padT + pH - (prof[i] / denom) * pH;
+            var py = padT + pH - (safeNum(prof[i], 0) / denom) * pH;
             path += " L " + px.toFixed(1) + " " + py.toFixed(1);
           }
           path += " L " + (padL + pW) + " " + (padT + pH) + " Z";
@@ -2909,9 +3206,9 @@
           out.push('<text x="' + (padL - 5) + '" y="' + (padT + pH) + '" text-anchor="end" font-size="10" font-family="DejaVu Sans Mono, monospace" fill="' + txt + '">0</text>');
         }
 
-        var startLbl = trace.length ? trace[0].res : 1;
-        var midLbl = trace.length ? trace[Math.floor(trace.length * 0.5)].res : Math.round(nPts * 0.5);
-        var endLbl = trace.length ? trace[trace.length - 1].res : nPts;
+        var startLbl = trace.length ? safeInt(trace[0].res, 1) : 1;
+        var midLbl = trace.length ? safeInt(trace[Math.floor(trace.length * 0.5)].res, Math.round(nPts * 0.5)) : Math.round(nPts * 0.5);
+        var endLbl = trace.length ? safeInt(trace[trace.length - 1].res, nPts) : nPts;
         out.push('<text x="' + padL + '" y="' + (H - 3) + '" text-anchor="start" font-size="10" font-family="DejaVu Sans Mono, monospace" fill="' + txt + '">' + startLbl + '</text>');
         out.push('<text x="' + (padL + pW * 0.5) + '" y="' + (H - 3) + '" text-anchor="middle" font-size="10" font-family="DejaVu Sans Mono, monospace" fill="' + txt + '">' + midLbl + '</text>');
         out.push('<text x="' + (padL + pW) + '" y="' + (H - 3) + '" text-anchor="end" font-size="10" font-family="DejaVu Sans Mono, monospace" fill="' + txt + '">' + endLbl + '</text>');
@@ -2928,7 +3225,7 @@
 
       function renderAlignmentTracks(filteredHits) {
         var box = document.getElementById("tracks-container");
-        var qLen = Math.max(1, DASHBOARD_DATA.summary_kpis.query_len || 1);
+        var qLen = Math.max(1, safeInt(DASHBOARD_DATA.summary_kpis.query_len, 1));
         var subset = filteredHits.slice(0, 80);
         document.getElementById("lbl-track-count").textContent = subset.length + " shown";
 
@@ -2938,36 +3235,43 @@
         }
 
         box.innerHTML = subset.map(function (h) {
-          var startPct = Math.max(0, Math.min(100, ((Math.max(1, h.q_start) - 1) / qLen) * 100));
-          var spanPct = Math.max(1.5, Math.min(100 - startPct, ((Math.max(h.q_start, h.q_end) - Math.max(1, h.q_start) + 1) / qLen) * 100));
+          var rk = safeInt(h.rank, 0);
+          var qs = safeInt(h.q_start, 0);
+          var qe = safeInt(h.q_end, 0);
+          var startPct = Math.max(0, Math.min(100, ((Math.max(1, qs) - 1) / qLen) * 100));
+          var spanPct = Math.max(1.5, Math.min(100 - startPct, ((Math.max(qs, qe) - Math.max(1, qs) + 1) / qLen) * 100));
           var col = state.trackColorBy === "prob"
-            ? probThresholdColor(h.prob)
+            ? probThresholdColor(safeNum(h.prob, 0))
             : (REGIME_COLOR[h.homology_regime] || "#0D9488");
-          var cls = state.selectedRank === h.rank ? "track-line selected" : "track-line";
+          var code = REGIME_CODE[h.homology_regime] || "[HI]";
+          var isSelected = state.selectedRank === rk;
+          var cls = isSelected ? "track-line selected" : "track-line";
+          var ariaLbl = "Rank " + rk + " " + h.accession + " " + code + " residues " + qs + " to " + qe;
           return (
-            '<div class="' + cls + '" data-rank="' + h.rank + '">' +
-              '<span class="track-rk">' + h.rank + '</span>' +
+            '<div class="' + cls + '" data-rank="' + rk + '" tabindex="0" role="button" aria-pressed="' + (isSelected ? "true" : "false") + '" aria-label="' + esc(ariaLbl) + '">' +
+              '<span class="track-rk">' + rk + '</span>' +
               '<span class="track-id" title="' + esc(h.target_id) + '">' + esc(h.accession) + '</span>' +
+              '<span class="track-code">' + esc(code) + '</span>' +
               '<div class="track-axis">' +
                 '<div class="track-segment" style="left:' + startPct.toFixed(2) + '%; width:' + spanPct.toFixed(2) + '%; background:' + col + ';"></div>' +
               '</div>' +
-              '<span class="track-coords">' + h.q_start + '-' + h.q_end + '</span>' +
+              '<span class="track-coords">' + qs + '-' + qe + '</span>' +
             '</div>'
           );
         }).join("");
 
         Array.prototype.forEach.call(box.querySelectorAll(".track-line"), function (el) {
-          var rk = parseInt(el.getAttribute("data-rank"), 10);
+          var rk = safeInt(el.getAttribute("data-rank"), 0);
           var hit = DASHBOARD_DATA.hits.find(function (item) { return item.rank === rk; });
-          el.addEventListener("click", function () { selectHit(rk); });
+          bindActivate(el, function () { selectHit(rk); });
           el.addEventListener("mousemove", function (evt) {
             if (!hit) { return; }
             showTooltip(
               evt,
-              '<div class="mono"><strong>#' + hit.rank + " " + esc(hit.accession) + "</strong> [" + esc(hit.database) + "]</div>" +
+              '<div class="mono"><strong>#' + safeInt(hit.rank, 0) + " " + esc(hit.accession) + "</strong> [" + esc(hit.database) + "]</div>" +
               "<div>" + esc(hit.description) + "</div>" +
-              '<div class="mono" style="margin-top:3px; color:var(--text-secondary);">Q:' + hit.q_start + "-" + hit.q_end +
-              " (" + hit.q_cov_display + ") | P:" + hit.prob_display + " | ID:" + hit.seq_identity_display + "</div>"
+              '<div class="mono" style="margin-top:3px; color:var(--text-secondary);">Q:' + safeInt(hit.q_start, 0) + "-" + safeInt(hit.q_end, 0) +
+              " (" + esc(hit.q_cov_display) + ") | P:" + esc(hit.prob_display) + " | ID:" + esc(hit.seq_identity_display) + "</div>"
             );
           });
           el.addEventListener("mouseleave", hideTooltip);
@@ -2981,12 +3285,13 @@
         var W = 700, H = 260, padL = 46, padR = 16, padT = 14, padB = 34;
         var pW = W - padL - padR, pH = H - padT - padB;
         var grid = state.resolvedTheme === "dark" ? "#292A30" : "#E7E5E4";
-        var txt = state.resolvedTheme === "dark" ? "#9A9895" : "#787774";
+        var txt = state.resolvedTheme === "dark" ? "#9A9895" : "#57534E";
+        var indigoTxt = state.resolvedTheme === "dark" ? "#818CF8" : "#4338CA";
 
         var yKey = state.scatterY;
         var maxY = yKey === "prob"
           ? 1.0
-          : Math.max(5.0, Math.ceil(Math.max.apply(null, hits.map(function (h) { return h.neg_log10_evalue; }).concat([5])) * 1.08));
+          : Math.max(5.0, Math.ceil(Math.max.apply(null, hits.map(function (h) { return safeNum(h.neg_log10_evalue, 0); }).concat([5])) * 1.08));
 
         var out = [];
 
@@ -2996,10 +3301,10 @@
           var isTwilightLine = (xv === 30);
           out.push(
             '<line x1="' + sx.toFixed(1) + '" y1="' + padT + '" x2="' + sx.toFixed(1) + '" y2="' + (padT + pH) +
-            '" stroke="' + (isTwilightLine ? "#4F46E5" : grid) + '"' +
-            (isTwilightLine ? ' stroke-dasharray="3,3" stroke-opacity="0.7"' : '') + ' stroke-width="1"/>'
+            '" stroke="' + (isTwilightLine ? indigoTxt : grid) + '"' +
+            (isTwilightLine ? ' stroke-dasharray="3,3" stroke-opacity="0.8"' : '') + ' stroke-width="1"/>'
           );
-          out.push('<text x="' + sx.toFixed(1) + '" y="' + (padT + pH + 14) + '" text-anchor="middle" font-size="10" font-family="DejaVu Sans Mono, monospace" fill="' + (isTwilightLine ? "#4F46E5" : txt) + '">' + xv + '%</text>');
+          out.push('<text x="' + sx.toFixed(1) + '" y="' + (padT + pH + 14) + '" text-anchor="middle" font-size="10" font-family="DejaVu Sans Mono, monospace" fill="' + (isTwilightLine ? indigoTxt : txt) + '">' + xv + '%</text>');
         });
 
         for (var s = 0; s <= 4; s++) {
@@ -3010,39 +3315,41 @@
           out.push('<text x="' + (padL - 6) + '" y="' + (sy + 3).toFixed(1) + '" text-anchor="end" font-size="10" font-family="DejaVu Sans Mono, monospace" fill="' + txt + '">' + lbl + '</text>');
         }
 
-        out.push('<text x="' + (padL + 6) + '" y="' + (padT + 12) + '" font-size="10" font-family="DejaVu Sans Mono, monospace" fill="#4F46E5">&lt;30% Seq ID Twilight Threshold</text>');
+        out.push('<text x="' + (padL + 6) + '" y="' + (padT + 12) + '" font-size="10" font-family="DejaVu Sans Mono, monospace" fill="' + indigoTxt + '">&lt;30% Seq ID Twilight Threshold</text>');
         out.push('<text x="' + (padL + pW / 2) + '" y="' + (H - 4) + '" text-anchor="middle" font-size="11" fill="' + txt + '">Sequence Identity (%)</text>');
         var yLabel = yKey === "prob" ? "Probability" : "-log10(E-value)";
         out.push('<text transform="translate(12,' + (padT + pH / 2) + ') rotate(-90)" text-anchor="middle" font-size="11" fill="' + txt + '">' + yLabel + '</text>');
 
         hits.forEach(function (h) {
-          var cx = padL + (Math.min(100, Math.max(0, h.seq_identity_pct)) / 100) * pW;
-          var yVal = yKey === "prob" ? h.prob : h.neg_log10_evalue;
+          var rk = safeInt(h.rank, 0);
+          var cx = padL + (Math.min(100, Math.max(0, safeNum(h.seq_identity_pct, 0))) / 100) * pW;
+          var yVal = yKey === "prob" ? safeNum(h.prob, 0) : safeNum(h.neg_log10_evalue, 0);
           var cy = padT + pH - (Math.min(maxY, Math.max(0, yVal)) / maxY) * pH;
-          var r = Math.max(4.0, Math.min(10.0, 2.8 + Math.sqrt(h.aln_len || 1) * 0.62));
+          var r = Math.max(4.0, Math.min(10.0, 2.8 + Math.sqrt(Math.max(1, safeInt(h.aln_len, 1))) * 0.62));
           var fill = REGIME_COLOR[h.homology_regime] || "#0D9488";
-          var sel = state.selectedRank === h.rank;
+          var sel = state.selectedRank === rk;
           var stroke = sel ? (state.resolvedTheme === "dark" ? "#ECE8E2" : "#1C1917") : fill;
+          var ariaPoint = "Rank " + rk + " " + h.accession + ", Prob " + h.prob_display + ", Seq ID " + h.seq_identity_display;
           out.push(
-            '<circle class="scatter-node" data-rank="' + h.rank + '" cx="' + cx.toFixed(1) + '" cy="' + cy.toFixed(1) +
-            '" r="' + r.toFixed(1) + '" fill="' + fill + '" fill-opacity="0.80" stroke="' + stroke + '" stroke-width="' + (sel ? 2.2 : 1.0) + '" style="cursor:pointer;"/>'
+            '<circle class="scatter-node" tabindex="0" role="button" aria-label="' + esc(ariaPoint) + '" data-rank="' + rk + '" cx="' + cx.toFixed(1) + '" cy="' + cy.toFixed(1) +
+            '" r="' + r.toFixed(1) + '" fill="' + fill + '" fill-opacity="0.82" stroke="' + stroke + '" stroke-width="' + (sel ? 2.2 : 1.0) + '" style="cursor:pointer;"/>'
           );
         });
 
         svg.innerHTML = out.join("");
 
         Array.prototype.forEach.call(svg.querySelectorAll(".scatter-node"), function (node) {
-          var rk = parseInt(node.getAttribute("data-rank"), 10);
+          var rk = safeInt(node.getAttribute("data-rank"), 0);
           var hit = DASHBOARD_DATA.hits.find(function (item) { return item.rank === rk; });
-          node.addEventListener("click", function () { selectHit(rk); });
+          bindActivate(node, function () { selectHit(rk); });
           node.addEventListener("mousemove", function (evt) {
             if (!hit) { return; }
             showTooltip(
               evt,
-              '<div class="mono"><strong>#' + hit.rank + " " + esc(hit.accession) + "</strong></div>" +
+              '<div class="mono"><strong>#' + safeInt(hit.rank, 0) + " " + esc(hit.accession) + "</strong></div>" +
               "<div>" + esc(hit.description) + "</div>" +
-              '<div class="mono" style="margin-top:3px; color:var(--text-secondary);">Prob ' + hit.prob_display +
-              " | E " + hit.evalue_display + " | Seq ID " + hit.seq_identity_display + " | Len " + hit.aln_len + "</div>"
+              '<div class="mono" style="margin-top:3px; color:var(--text-secondary);">Prob ' + esc(hit.prob_display) +
+              " | E " + esc(hit.evalue_display) + " | Seq ID " + esc(hit.seq_identity_display) + " | Len " + safeInt(hit.aln_len, 0) + "</div>"
             );
           });
           node.addEventListener("mouseleave", hideTooltip);
@@ -3056,20 +3363,23 @@
         var dbs = DASHBOARD_DATA.database_breakdown || [];
 
         dbBody.innerHTML = dbs.map(function (d) {
-          var pct = (d.count / totalHits) * 100;
-          var activeCls = state.dbFilter === d.database ? ' class="active-filter"' : '';
+          var cnt = safeInt(d.count, 0);
+          var mp = safeNum(d.mean_prob, 0);
+          var pct = Math.max(0, Math.min(100, (cnt / totalHits) * 100));
+          var isAct = state.dbFilter === d.database;
+          var activeCls = isAct ? ' class="active-filter"' : '';
           return (
-            '<tr' + activeCls + ' data-db="' + esc(d.database) + '">' +
-              '<td>' + esc(d.database) + '</td>' +
-              '<td class="num">' + d.count + '</td>' +
-              '<td class="num">' + d.mean_prob.toFixed(3) + '</td>' +
+            '<tr' + activeCls + ' data-db="' + esc(d.database) + '" tabindex="0" aria-selected="' + (isAct ? "true" : "false") + '">' +
+              '<td>' + esc(d.database) + (isAct ? ' <span class="state-tag">[ACTIVE]</span>' : '') + '</td>' +
+              '<td class="num">' + cnt + '</td>' +
+              '<td class="num">' + mp.toFixed(3) + '</td>' +
               '<td class="num"><div class="inline-bar-wrap"><div class="inline-bar-fill" style="width:' + pct.toFixed(1) + '%; background:#0D9488;"></div></div></td>' +
             '</tr>'
           );
         }).join("") || '<tr><td colspan="4" style="color:var(--text-secondary);">No records</td></tr>';
 
         Array.prototype.forEach.call(dbBody.querySelectorAll("tr[data-db]"), function (tr) {
-          tr.addEventListener("click", function () {
+          bindActivate(tr, function () {
             var db = tr.getAttribute("data-db");
             state.dbFilter = (state.dbFilter === db) ? "ALL" : db;
             document.getElementById("filter-database").value = state.dbFilter;
@@ -3080,19 +3390,21 @@
         var clBody = document.getElementById("cluster-dist-tbody");
         var clusters = (DASHBOARD_DATA.functional_clusters || []).slice(0, 6);
         clBody.innerHTML = clusters.map(function (c) {
-          var pct = (c.count / totalHits) * 100;
+          var cnt = safeInt(c.count, 0);
+          var mp = safeNum(c.mean_prob, 0);
+          var pct = Math.max(0, Math.min(100, (cnt / totalHits) * 100));
           return (
-            '<tr data-cluster="' + esc(c.label) + '">' +
+            '<tr data-cluster="' + esc(c.label) + '" tabindex="0">' +
               '<td>' + esc(c.label) + '</td>' +
-              '<td class="num">' + c.count + '</td>' +
-              '<td class="num">' + c.mean_prob.toFixed(3) + '</td>' +
+              '<td class="num">' + cnt + '</td>' +
+              '<td class="num">' + mp.toFixed(3) + '</td>' +
               '<td class="num"><div class="inline-bar-wrap"><div class="inline-bar-fill" style="width:' + pct.toFixed(1) + '%; background:#4F46E5;"></div></div></td>' +
             '</tr>'
           );
         }).join("") || '<tr><td colspan="4" style="color:var(--text-secondary);">No clusters</td></tr>';
 
         Array.prototype.forEach.call(clBody.querySelectorAll("tr[data-cluster]"), function (tr) {
-          tr.addEventListener("click", function () {
+          bindActivate(tr, function () {
             var lbl = tr.getAttribute("data-cluster");
             if (lbl === "Other / Divergent Annotations") { return; }
             var token = lbl.split(" ")[0];
@@ -3105,8 +3417,10 @@
 
       /* ---------------- Alignment Records Table & Exports ---------------- */
       function formatSpan(s, e) {
-        if (!s && !e) { return "--"; }
-        return s + "-" + e;
+        var si = safeInt(s, 0);
+        var ei = safeInt(e, 0);
+        if (!si && !ei) { return "--"; }
+        return si + "-" + ei;
       }
 
       function probValueClass(p) {
@@ -3115,8 +3429,29 @@
         return "val-nominal";
       }
 
+      function probStatusTag(p) {
+        if (p < 0.50) { return '<span class="state-tag">[LOW]</span>'; }
+        if (p >= 0.90) { return '<span class="state-tag">[VALID]</span>'; }
+        return "";
+      }
+
+      function updateSortHeaderIndicators() {
+        Array.prototype.forEach.call(document.querySelectorAll("th[data-sort]"), function (th) {
+          var k = th.getAttribute("data-sort");
+          var baseLabel = th.getAttribute("data-label") || th.textContent;
+          if (state.sortKey === k) {
+            th.setAttribute("aria-sort", state.sortAsc ? "ascending" : "descending");
+            th.textContent = baseLabel + (state.sortAsc ? " [ASC]" : " [DESC]");
+          } else {
+            th.setAttribute("aria-sort", "none");
+            th.textContent = baseLabel;
+          }
+        });
+      }
+
       function renderTableRows(filteredHits) {
         var tbody = document.getElementById("hits-tbody");
+        updateSortHeaderIndicators();
         document.getElementById("table-count-label").textContent =
           filteredHits.length + " / " + DASHBOARD_DATA.hits.length + " records";
 
@@ -3126,13 +3461,18 @@
         }
 
         tbody.innerHTML = filteredHits.map(function (h) {
-          var rowCls = state.selectedRank === h.rank ? ' class="selected"' : '';
+          var rk = safeInt(h.rank, 0);
+          var isSel = state.selectedRank === rk;
+          var rowCls = isSel ? ' class="selected"' : '';
           var dotCol = REGIME_COLOR[h.homology_regime] || "#0D9488";
-          var shortRegime = REGIME_SHORT[h.homology_regime] || h.homology_regime;
-          var scoreStr = (typeof h.score === "number") ? Math.round(h.score).toString() : "--";
+          var shortRegime = REGIME_SHORT[h.homology_regime] || String(h.homology_regime || "");
+          var regimeCode = REGIME_CODE[h.homology_regime] || "";
+          var probNum = safeNum(h.prob, 0);
+          var qCovPct = Math.max(0, Math.min(100, safeNum(h.q_cov_pct, 0)));
+          var scoreStr = (typeof h.score === "number" && isFinite(h.score)) ? Math.round(h.score).toString() : "--";
           return (
-            '<tr' + rowCls + ' data-rank="' + h.rank + '">' +
-              '<td class="num">' + h.rank + '</td>' +
+            '<tr' + rowCls + ' data-rank="' + rk + '" tabindex="0" aria-selected="' + (isSel ? "true" : "false") + '">' +
+              '<td class="num">' + rk + '</td>' +
               '<td>' + esc(h.accession) + '</td>' +
               '<td class="annot-col" title="' + esc(h.description) + '">' + esc(h.description) + '</td>' +
               '<td>' + esc(h.database) + '</td>' +
@@ -3140,23 +3480,23 @@
               '<td class="num">' + formatSpan(h.t_start, h.t_end) + '</td>' +
               '<td class="num">' +
                 '<span class="cov-inline">' +
-                  '<span class="cov-mini-track"><span class="cov-mini-fill" style="display:block; width:' + h.q_cov_pct.toFixed(1) + '%;"></span></span>' +
+                  '<span class="cov-mini-track" aria-hidden="true"><span class="cov-mini-fill" style="display:block; width:' + qCovPct.toFixed(1) + '%;"></span></span>' +
                   '<span>' + esc(h.q_cov_display) + '</span>' +
                 '</span>' +
               '</td>' +
-              '<td class="num ' + probValueClass(h.prob) + '">' + esc(h.prob_display) + '</td>' +
+              '<td class="num ' + probValueClass(probNum) + '">' + esc(h.prob_display) + probStatusTag(probNum) + '</td>' +
               '<td class="num">' + esc(h.evalue_display) + '</td>' +
               '<td class="num">' + esc(h.seq_identity_display) + '</td>' +
-              '<td class="num">' + h.aln_len + '</td>' +
-              '<td class="num">' + scoreStr + '</td>' +
-              '<td><span class="regime-indicator"><span class="regime-dot" style="background:' + dotCol + ';"></span>' + esc(shortRegime) + '</span></td>' +
+              '<td class="num">' + safeInt(h.aln_len, 0) + '</td>' +
+              '<td class="num">' + esc(scoreStr) + '</td>' +
+              '<td><span class="regime-indicator"><span class="regime-dot" style="background:' + dotCol + ';" aria-hidden="true"></span>' + esc(regimeCode) + ' ' + esc(shortRegime) + '</span></td>' +
             '</tr>'
           );
         }).join("");
 
         Array.prototype.forEach.call(tbody.querySelectorAll("tr[data-rank]"), function (tr) {
-          tr.addEventListener("click", function () {
-            selectHit(parseInt(tr.getAttribute("data-rank"), 10));
+          bindActivate(tr, function () {
+            selectHit(safeInt(tr.getAttribute("data-rank"), 0));
           });
         });
       }
@@ -3186,21 +3526,21 @@
         var lines = [cols.join(",")];
         rows.forEach(function (h) {
           lines.push([
-            h.rank,
-            '"' + String(h.accession).replace(/"/g, '""') + '"',
-            '"' + String(h.description).replace(/"/g, '""') + '"',
-            '"' + String(h.database).replace(/"/g, '""') + '"',
-            h.q_start,
-            h.q_end,
-            h.t_start,
-            h.t_end,
-            h.q_cov_display,
-            h.prob_display,
-            h.evalue_display,
-            h.seq_identity_pct,
-            h.aln_len,
-            h.score,
-            '"' + String(h.homology_regime).replace(/"/g, '""') + '"'
+            safeInt(h.rank, 0),
+            csvSafeCell(h.accession),
+            csvSafeCell(h.description),
+            csvSafeCell(h.database),
+            safeInt(h.q_start, 0),
+            safeInt(h.q_end, 0),
+            safeInt(h.t_start, 0),
+            safeInt(h.t_end, 0),
+            csvSafeCell(h.q_cov_display),
+            csvSafeCell(h.prob_display),
+            csvSafeCell(h.evalue_display),
+            safeNum(h.seq_identity_pct, 0),
+            safeInt(h.aln_len, 0),
+            safeNum(h.score, 0),
+            csvSafeCell(h.homology_regime)
           ].join(","));
         });
         downloadFile("foldseek_alignments.csv", lines.join("\n") + "\n", "text/csv;charset=utf-8");
@@ -3243,7 +3583,8 @@
       function setLoadStatus(msg, isError) {
         var el = document.getElementById("hdr-load-status");
         if (!el) { return; }
-        el.textContent = msg || "";
+        var text = msg ? ((isError ? "[ERROR] " : "[OK] ") + msg) : "";
+        el.textContent = text;
         el.classList.toggle("is-error", !!isError);
       }
 
@@ -4043,21 +4384,21 @@
         var chTbody = document.getElementById("struct-chains-tbody");
         chTbody.innerHTML = sd.chainRows.map(function (c) {
           return (
-            '<tr data-start="' + c.minRes + '" data-end="' + c.maxRes + '" data-chain="' + esc(c.chain) + '">' +
+            '<tr data-start="' + safeInt(c.minRes, 0) + '" data-end="' + safeInt(c.maxRes, 0) + '" data-chain="' + esc(c.chain) + '" tabindex="0">' +
               '<td><strong>Chain ' + esc(c.chain) + '</strong></td>' +
-              '<td class="num">' + c.minRes + '-' + c.maxRes + '</td>' +
-              '<td class="num">' + c.resCount + ' aa</td>' +
-              '<td class="num">' + c.heavyAtoms + '</td>' +
-              '<td class="num">' + c.meanB.toFixed(1) + '</td>' +
-              '<td class="num">' + c.h + ' / ' + c.e + ' / ' + c.c + '</td>' +
+              '<td class="num">' + safeInt(c.minRes, 0) + '-' + safeInt(c.maxRes, 0) + '</td>' +
+              '<td class="num">' + safeInt(c.resCount, 0) + ' aa</td>' +
+              '<td class="num">' + safeInt(c.heavyAtoms, 0) + '</td>' +
+              '<td class="num">' + safeNum(c.meanB, 0).toFixed(1) + '</td>' +
+              '<td class="num">' + safeInt(c.h, 0) + ' / ' + safeInt(c.e, 0) + ' / ' + safeInt(c.c, 0) + '</td>' +
             '</tr>'
           );
         }).join("") || '<tr><td colspan="6" style="color:var(--text-secondary);">No chains</td></tr>';
 
         Array.prototype.forEach.call(chTbody.querySelectorAll("tr[data-chain]"), function (tr) {
-          tr.addEventListener("click", function () {
-            var s = parseInt(tr.getAttribute("data-start"), 10);
-            var e = parseInt(tr.getAttribute("data-end"), 10);
+          bindActivate(tr, function () {
+            var s = safeInt(tr.getAttribute("data-start"), 0);
+            var e = safeInt(tr.getAttribute("data-end"), 0);
             var ch = tr.getAttribute("data-chain");
             window.highlightResidueRange(s, e, "Chain " + ch);
           });
@@ -4068,22 +4409,22 @@
           var col = seg.ss === "H" ? "#0D9488" : (seg.ss === "E" ? "#4F46E5" : "#D97706");
           var seqPreview = seg.seq.length > 18 ? (seg.seq.slice(0, 17) + "...") : seg.seq;
           return (
-            '<tr data-start="' + seg.start + '" data-end="' + seg.end + '" data-lbl="' + esc(seg.id + " " + seg.label) + '">' +
-              '<td><span class="regime-indicator"><span class="regime-dot" style="background:' + col + ';"></span>' + esc(seg.id) + '</span></td>' +
+            '<tr data-start="' + safeInt(seg.start, 0) + '" data-end="' + safeInt(seg.end, 0) + '" data-lbl="' + esc(seg.id + " " + seg.label) + '" tabindex="0">' +
+              '<td><span class="regime-indicator"><span class="regime-dot" style="background:' + col + ';" aria-hidden="true"></span>' + esc(seg.id) + '</span></td>' +
               '<td>' + esc(seg.label) + '</td>' +
               '<td>' + esc(seg.chain) + '</td>' +
-              '<td class="num">' + seg.start + '-' + seg.end + '</td>' +
-              '<td class="num">' + seg.len + '</td>' +
-              '<td class="num">' + seg.meanB.toFixed(1) + '</td>' +
+              '<td class="num">' + safeInt(seg.start, 0) + '-' + safeInt(seg.end, 0) + '</td>' +
+              '<td class="num">' + safeInt(seg.len, 0) + '</td>' +
+              '<td class="num">' + safeNum(seg.meanB, 0).toFixed(1) + '</td>' +
               '<td title="' + esc(seg.seq) + '">' + esc(seqPreview) + '</td>' +
             '</tr>'
           );
         }).join("") || '<tr><td colspan="7" style="color:var(--text-secondary);">No secondary structure segments</td></tr>';
 
         Array.prototype.forEach.call(sseTbody.querySelectorAll("tr[data-start]"), function (tr) {
-          tr.addEventListener("click", function () {
-            var s = parseInt(tr.getAttribute("data-start"), 10);
-            var e = parseInt(tr.getAttribute("data-end"), 10);
+          bindActivate(tr, function () {
+            var s = safeInt(tr.getAttribute("data-start"), 0);
+            var e = safeInt(tr.getAttribute("data-end"), 0);
             var lbl = tr.getAttribute("data-lbl");
             window.highlightResidueRange(s, e, lbl);
           });
@@ -4101,19 +4442,20 @@
             while (numStr.length < 4) { numStr = " " + numStr; }
             seqHtml.push('<span style="color:var(--text-secondary); user-select:none;">' + esc(numStr) + " </span>");
           }
-          var ssCol = r.ss === "H" ? "#0D9488" : (r.ss === "E" ? "#4F46E5" : "inherit");
+          var ssName = r.ss === "H" ? "Helix" : (r.ss === "E" ? "Strand" : "Coil");
+          var resAria = "Chain " + r.chain + " " + r.resn + " " + r.res + " " + ssName + " B " + safeNum(r.b, 0).toFixed(1);
           seqHtml.push(
-            '<span class="seq-res-char" data-res="' + r.res + '" data-chain="' + esc(r.chain) +
-            '" data-resn="' + esc(r.resn) + '" data-ss="' + esc(r.ss) + '" data-b="' + r.b.toFixed(1) +
-            '" style="color:' + ssCol + ';">' + esc(r.aa1) + '</span>'
+            '<span class="seq-res-char" tabindex="0" role="button" aria-label="' + esc(resAria) + '" data-res="' + safeInt(r.res, 0) + '" data-chain="' + esc(r.chain) +
+            '" data-resn="' + esc(r.resn) + '" data-ss="' + esc(r.ss) + '" data-b="' + safeNum(r.b, 0).toFixed(1) +
+            '">' + esc(r.aa1) + '</span>'
           );
         }
         seqBox.innerHTML = seqHtml.join("");
         updateSeqHighlightSelection();
 
         Array.prototype.forEach.call(seqBox.querySelectorAll(".seq-res-char"), function (sp) {
-          sp.addEventListener("click", function () {
-            var resNum = parseInt(sp.getAttribute("data-res"), 10);
+          bindActivate(sp, function () {
+            var resNum = safeInt(sp.getAttribute("data-res"), 0);
             var ch = sp.getAttribute("data-chain");
             var rn = sp.getAttribute("data-resn");
             window.highlightResidueRange(resNum, resNum, ch + ":" + rn + resNum);
@@ -4188,9 +4530,120 @@
         return { url: null, fmt: null };
       }
 
+      function sanitizePreNormalizedPayload(rawObj, queryLenFallback) {
+        var qLen = Math.max(1, safeInt(rawObj.summary_kpis && rawObj.summary_kpis.query_len, queryLenFallback || 1));
+        var covProf = [];
+        for (var ci = 0; ci < qLen; ci++) { covProf.push(0); }
+
+        var rawHits = Array.isArray(rawObj.hits) ? rawObj.hits.slice(0, 300) : [];
+        var dbStats = {};
+        var hits = rawHits.map(function (h, idx) {
+          var obj = (h && typeof h === "object") ? h : {};
+          var prob = Math.max(0, Math.min(1, safeNum(obj.prob, 0)));
+          var ev = Math.max(0, safeNum(obj.evalue, 1000));
+          var seqPct = Math.max(0, Math.min(100, safeNum(obj.seq_identity_pct, 0)));
+          var qStart = Math.max(0, safeInt(obj.q_start, 0));
+          var qEnd = Math.max(0, safeInt(obj.q_end, 0));
+          var hQLen = Math.max(0, safeInt(obj.q_len, qLen));
+          var qCov = Math.max(0, Math.min(100, safeNum(obj.q_cov_pct, 0)));
+          var db = String(obj.database || "unknown");
+          var acc = String(obj.accession || "unknown");
+          var rawTarget = String(obj.target_id || acc);
+          var desc = String(obj.description || acc);
+          var org = String(obj.organism || "");
+          var regime = ALLOWED_REGIMES[obj.homology_regime]
+            ? obj.homology_regime
+            : (prob < 0.50
+              ? "Low Confidence"
+              : (prob >= 0.80
+                ? (seqPct >= 30.0 ? "High-Identity Homolog" : "Remote Structural Homolog (Twilight Zone)")
+                : "Local / Partial Motif Match"));
+
+          if (qStart >= 1 && qEnd >= qStart) {
+            for (var rPos = qStart; rPos <= Math.min(qLen, qEnd); rPos++) {
+              covProf[rPos - 1] += 1;
+            }
+          }
+          if (!dbStats[db]) { dbStats[db] = { database: db, count: 0, sumProb: 0 }; }
+          dbStats[db].count += 1;
+          dbStats[db].sumProb += prob;
+
+          var safeUrl = isSafeHttpsUrl(obj.target_structure_url, ALLOWED_TARGET_HOSTS)
+            ? obj.target_structure_url
+            : null;
+          var safeFmt = safeUrl ? (obj.target_structure_format === "pdb" ? "pdb" : "cif") : null;
+
+          return {
+            rank: idx + 1,
+            database: db,
+            target_id: rawTarget,
+            accession: acc,
+            description: desc,
+            organism: org,
+            prob: Math.round(prob * 10000) / 10000,
+            prob_display: prob.toFixed(3),
+            evalue: ev,
+            evalue_display: formatEvalueClient(ev),
+            neg_log10_evalue: Math.round(Math.max(0, Math.min(300, safeNum(obj.neg_log10_evalue, ev <= 1e-50 ? 50 : -Math.log(Math.max(ev, 1e-300)) / Math.LN10))) * 1000) / 1000,
+            score: safeNum(obj.score, 0),
+            seq_identity_pct: Math.round(seqPct * 100) / 100,
+            seq_identity_display: seqPct.toFixed(1) + "%",
+            aln_len: Math.max(0, safeInt(obj.aln_len, 0)),
+            q_start: qStart,
+            q_end: qEnd,
+            q_len: hQLen,
+            t_start: Math.max(0, safeInt(obj.t_start, 0)),
+            t_end: Math.max(0, safeInt(obj.t_end, 0)),
+            t_len: Math.max(0, safeInt(obj.t_len, 0)),
+            q_cov_pct: Math.round(qCov * 100) / 100,
+            q_cov_display: qCov > 0 ? (qCov.toFixed(1) + "%") : "N/A",
+            homology_regime: regime,
+            target_structure_url: safeUrl,
+            target_structure_format: safeFmt
+          };
+        });
+
+        var dbBreakdown = Object.keys(dbStats).map(function (k) {
+          var d = dbStats[k];
+          return { database: d.database, count: d.count, mean_prob: d.count ? (d.sumProb / d.count) : 0 };
+        }).sort(function (a, b) { return b.count - a.count; });
+
+        var rawClusters = Array.isArray(rawObj.functional_clusters) ? rawObj.functional_clusters.slice(0, 12) : [];
+        var funcClusters = rawClusters.filter(function (c) { return c && typeof c === "object"; }).map(function (c) {
+          return {
+            label: String(c.label || "Other / Divergent Annotations"),
+            count: Math.max(1, safeInt(c.count, 1)),
+            mean_prob: Math.max(0, Math.min(1, safeNum(c.mean_prob, 0))),
+            top_accession: String(c.top_accession || "")
+          };
+        });
+
+        var highConf = hits.filter(function (h) { return h.prob >= 0.90; }).length;
+        var twilight = hits.filter(function (h) { return h.prob >= 0.80 && h.seq_identity_pct < 30.0; }).length;
+        return {
+          hits: hits,
+          coverage_profile: covProf,
+          database_breakdown: dbBreakdown,
+          functional_clusters: funcClusters,
+          summary_kpis: {
+            total_hits: hits.length,
+            databases_searched: dbBreakdown.map(function (d) { return d.database; }),
+            high_confidence_hits: highConf,
+            twilight_zone_hits: twilight,
+            best_hit_accession: hits.length ? hits[0].accession : "N/A",
+            best_hit_prob: hits.length ? hits[0].prob : 0,
+            best_hit_evalue: hits.length ? hits[0].evalue_display : "N/A",
+            query_len: qLen
+          }
+        };
+      }
+
       function normalizeFoldseekHitsClientSide(rawObj, queryLenFallback) {
-        if (rawObj && Array.isArray(rawObj.hits) && rawObj.summary_kpis) {
-          return rawObj;
+        if (!rawObj || typeof rawObj !== "object" || Array.isArray(rawObj)) {
+          throw new Error("Foldseek payload must be a JSON object");
+        }
+        if (Array.isArray(rawObj.hits) && rawObj.summary_kpis) {
+          return sanitizePreNormalizedPayload(rawObj, queryLenFallback);
         }
         var rawResults = (rawObj && Array.isArray(rawObj.results)) ? rawObj.results : [];
         var flat = [];
@@ -4578,8 +5031,46 @@
         renderTableRows(filtered);
       }
 
+      function applySanitizedDashboardUpdate(incoming) {
+        if (!incoming || typeof incoming !== "object" || Array.isArray(incoming)) {
+          return false;
+        }
+        var qStruct = (incoming.query_structure && typeof incoming.query_structure === "object")
+          ? incoming.query_structure
+          : DASHBOARD_DATA.query_structure;
+        var qLen = (qStruct && qStruct.residue_count) || 1;
+        var norm = sanitizePreNormalizedPayload(incoming, qLen);
+        var prov = (incoming.provenance && typeof incoming.provenance === "object")
+          ? incoming.provenance
+          : (DASHBOARD_DATA.provenance || {});
+
+        DASHBOARD_DATA = {
+          title: String(incoming.title || DASHBOARD_DATA.title || "Foldseek Structural Homology"),
+          generated_at_utc: String(incoming.generated_at_utc || DASHBOARD_DATA.generated_at_utc || ""),
+          system_theme: incoming.system_theme === "dark" ? "dark" : "light",
+          query_structure: qStruct,
+          summary_kpis: norm.summary_kpis,
+          hits: norm.hits,
+          coverage_profile: norm.coverage_profile,
+          database_breakdown: norm.database_breakdown,
+          functional_clusters: norm.functional_clusters,
+          provenance: {
+            citation_text: String(prov.citation_text || ""),
+            foldseek_url: isSafeHttpsUrl(prov.foldseek_url, ALLOWED_PROVENANCE_HOSTS)
+              ? prov.foldseek_url
+              : "https://search.foldseek.com/search",
+            github_url: isSafeHttpsUrl(prov.github_url, ALLOWED_PROVENANCE_HOSTS)
+              ? prov.github_url
+              : "https://github.com/steineggerlab/foldseek",
+            disclaimer: String(prov.disclaimer || "")
+          }
+        };
+        return true;
+      }
+
       /* ---------------- Interactive Controls & Live SSE ---------------- */
       function bindUI() {
+        bindConsentModal();
         var pdbInput = document.getElementById("input-pdb-file");
         var jsonInput = document.getElementById("input-json-file");
 
@@ -4607,7 +5098,19 @@
           }
         });
 
-        document.getElementById("btn-run-foldseek").addEventListener("click", runFoldseekLiveSearch);
+        document.getElementById("btn-run-foldseek").addEventListener("click", function () {
+          var q = DASHBOARD_DATA.query_structure;
+          if (!q || !q.raw_coordinates) {
+            setLoadStatus("Load a .pdb or .cif file first", true);
+            return;
+          }
+          openConsentModal({
+            title: "Confirm External Foldseek Search",
+            body: "Submitting " + q.filename + " will upload its 3D atomic coordinates over HTTPS to the public Foldseek server (https://search.foldseek.com). Do not proceed with confidential or unpublished structures unless authorized.",
+            confirmLabel: "Upload and Search",
+            onConfirm: runFoldseekLiveSearch
+          });
+        });
         document.getElementById("btn-restore-session").addEventListener("click", restoreDefaultSession);
 
         var dropZone = document.getElementById("structure-drop-zone");
@@ -4657,7 +5160,9 @@
         }
         window.clearResidueHighlight = clearHighlightSelection;
 
-        document.getElementById("depth-svg").addEventListener("click", function (e) {
+        var profileKeyboardIdx = 0;
+        var depthSvg = document.getElementById("depth-svg");
+        depthSvg.addEventListener("click", function (e) {
           var svg = e.currentTarget;
           var rect = svg.getBoundingClientRect();
           if (!rect || !rect.width) { return; }
@@ -4673,6 +5178,7 @@
           var trace = (DASHBOARD_DATA.query_structure && DASHBOARD_DATA.query_structure.ca_trace) || [];
           if (!trace.length) { return; }
           var idx = Math.floor(frac * trace.length);
+          profileKeyboardIdx = idx;
           var centerRes = trace[idx].res;
           if (
             state.highlightRange &&
@@ -4694,9 +5200,53 @@
           }
         });
 
+        depthSvg.addEventListener("keydown", function (e) {
+          var trace = (DASHBOARD_DATA.query_structure && DASHBOARD_DATA.query_structure.ca_trace) || [];
+          if (!trace.length) { return; }
+          if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+            e.preventDefault();
+            var step = Math.max(1, Math.floor(trace.length / 20));
+            profileKeyboardIdx = e.key === "ArrowRight"
+              ? Math.min(trace.length - 1, profileKeyboardIdx + step)
+              : Math.max(0, profileKeyboardIdx - step);
+            var wStart = trace[Math.max(0, profileKeyboardIdx - 2)].res;
+            var wEnd = trace[Math.min(trace.length - 1, profileKeyboardIdx + 2)].res;
+            window.highlightResidueRange(wStart, wEnd, "Profile window around Res " + trace[profileKeyboardIdx].res, true);
+          } else if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            if (state.highlightRange && state.highlightRange.fromProfile) {
+              clearHighlightSelection();
+            } else {
+              var s = trace[Math.max(0, profileKeyboardIdx - 2)].res;
+              var en = trace[Math.min(trace.length - 1, profileKeyboardIdx + 2)].res;
+              window.highlightResidueRange(s, en, "Profile window around Res " + trace[profileKeyboardIdx].res, true);
+            }
+          }
+        });
+
         document.getElementById("btn-reset-profile").addEventListener("click", clearHighlightSelection);
 
+        var swViewport = document.getElementById("software-viewport");
+        if (swViewport) {
+          swViewport.addEventListener("keydown", function (e) {
+            if (!state.useFallback3D) { return; }
+            if (e.key === "ArrowLeft") { e.preventDefault(); state.rotY -= 0.14; drawFallback3D(); }
+            else if (e.key === "ArrowRight") { e.preventDefault(); state.rotY += 0.14; drawFallback3D(); }
+            else if (e.key === "ArrowUp") { e.preventDefault(); state.rotX = Math.max(-1.52, state.rotX - 0.14); drawFallback3D(); }
+            else if (e.key === "ArrowDown") { e.preventDefault(); state.rotX = Math.min(1.52, state.rotX + 0.14); drawFallback3D(); }
+            else if (e.key === "+" || e.key === "=") { e.preventDefault(); state.zoom3D = Math.min(3.0, state.zoom3D * 1.12); drawFallback3D(); }
+            else if (e.key === "-" || e.key === "_") { e.preventDefault(); state.zoom3D = Math.max(0.45, state.zoom3D * 0.89); drawFallback3D(); }
+            else if (e.key === "0") {
+              e.preventDefault();
+              state.rotX = -0.42; state.rotY = 0.58; state.panX = 0; state.panY = 0; state.zoom3D = 1.05;
+              drawFallback3D();
+            }
+          });
+        }
+
         window.addEventListener("keydown", function (e) {
+          var backdrop = document.getElementById("confirm-modal-backdrop");
+          if (backdrop && !backdrop.hidden) { return; }
           if (e.key === "Escape" && state.highlightRange) {
             var tag = e.target && e.target.tagName ? e.target.tagName.toUpperCase() : "";
             if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
@@ -4721,6 +5271,8 @@
         document.getElementById("btn-spin-toggle").addEventListener("click", function (e) {
           state.spinning = !state.spinning;
           e.currentTarget.classList.toggle("is-on", state.spinning);
+          e.currentTarget.setAttribute("aria-pressed", state.spinning ? "true" : "false");
+          e.currentTarget.textContent = state.spinning ? "Spin [ON]" : "Spin";
           if (!state.useFallback3D && state.viewer3D) {
             state.viewer3D.spin(state.spinning ? "y" : false);
           }
@@ -4750,32 +5302,44 @@
 
         document.getElementById("btn-load-target-3d").addEventListener("click", function (e) {
           var url = e.currentTarget.getAttribute("data-url");
-          var fmt = e.currentTarget.getAttribute("data-fmt") || "cif";
+          var fmt = e.currentTarget.getAttribute("data-fmt") === "pdb" ? "pdb" : "cif";
           var acc = e.currentTarget.getAttribute("data-acc") || "target";
           var statusEl = document.getElementById("target-overlay-status");
-          if (!url || state.useFallback3D || !state.viewer3D) {
-            statusEl.textContent = "Switch to WebGL + HTTPS for remote CIF overlay";
+          if (!isSafeHttpsUrl(url, ALLOWED_TARGET_HOSTS)) {
+            statusEl.textContent = "[ERROR] Blocked non-allowlisted target structure URL";
             return;
           }
-          statusEl.textContent = "Fetching " + acc + "...";
-          fetch(url)
-            .then(function (r) {
-              if (!r.ok) { throw new Error("HTTP " + r.status); }
-              return r.text();
-            })
-            .then(function (txt) {
-              if (state.targetModel) {
-                try { state.viewer3D.removeModel(state.targetModel); } catch (_e) {}
-              }
-              state.targetModel = state.viewer3D.addModel(txt, fmt);
-              state.targetModel.setStyle({}, { cartoon: { color: "#4F46E5", opacity: 0.68 } });
-              state.viewer3D.zoomTo();
-              state.viewer3D.render();
-              statusEl.textContent = "Overlay: " + acc;
-            })
-            .catch(function (err) {
-              statusEl.textContent = "Fetch failed (" + err.message + ")";
-            });
+          if (state.useFallback3D || !state.viewer3D) {
+            statusEl.textContent = "Remote CIF overlay requires local WebGL 3Dmol.js engine";
+            return;
+          }
+          var host = new URL(url).hostname;
+          openConsentModal({
+            title: "Confirm External Target Download",
+            body: "Overlaying " + acc + " will send an HTTPS request from your browser to " + host + " to download the target coordinate file.",
+            confirmLabel: "Fetch Target CIF",
+            onConfirm: function () {
+              statusEl.textContent = "Fetching " + acc + "...";
+              fetch(url)
+                .then(function (r) {
+                  if (!r.ok) { throw new Error("HTTP " + r.status); }
+                  return r.text();
+                })
+                .then(function (txt) {
+                  if (state.targetModel) {
+                    try { state.viewer3D.removeModel(state.targetModel); } catch (_e) {}
+                  }
+                  state.targetModel = state.viewer3D.addModel(txt, fmt);
+                  state.targetModel.setStyle({}, { cartoon: { color: "#4F46E5", opacity: 0.68 } });
+                  state.viewer3D.zoomTo();
+                  state.viewer3D.render();
+                  statusEl.textContent = "[OK] Overlay: " + acc;
+                })
+                .catch(function (err) {
+                  statusEl.textContent = "[ERROR] Fetch failed (" + err.message + ")";
+                });
+            }
+          });
         });
 
         document.getElementById("select-track-color").addEventListener("change", function (e) {
@@ -4826,7 +5390,7 @@
         });
 
         Array.prototype.forEach.call(document.querySelectorAll("th[data-sort]"), function (th) {
-          th.addEventListener("click", function () {
+          bindActivate(th, function () {
             var k = th.getAttribute("data-sort");
             if (state.sortKey === k) {
               state.sortAsc = !state.sortAsc;
@@ -4847,7 +5411,8 @@
             var sse = new EventSource("/events");
             sse.addEventListener("dashboard_update", function (evt) {
               try {
-                DASHBOARD_DATA = JSON.parse(evt.data);
+                var parsed = JSON.parse(evt.data);
+                if (!applySanitizedDashboardUpdate(parsed)) { return; }
                 state.structDetails = computeStructureDetails(DASHBOARD_DATA.query_structure);
                 rebuildMolecularScene();
                 syncInspectorView();

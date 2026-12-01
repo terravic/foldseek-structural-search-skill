@@ -11,7 +11,7 @@ In structural biology and protein engineering, evolutionary relationships freque
 - Pre-flight coordinate validation, upstream license recording, and rate-limited (`qps=1`) asynchronous REST API polling.
 - Quantitative classification of up to 300 alignments into High-Identity Homologs, Remote Structural Homologs (Twilight Zone), Local / Partial Motif Matches, and Low Confidence hits.
 - Per-residue structural conservation depth profiling, secondary structure mapping, and recurring protein family annotation clustering.
-- Generation of a standalone HTML5 dashboard (`dashboard.html`) containing an interactive 3D macromolecular viewer (`3Dmol.js` WebGL paired with an offline software 3D projection engine), on-demand `.pdb` / `.cif` file loading, biophysical structure inspection, alignment coverage tracks, sequence-vs-significance scatter plots, and filterable alignment tables.
+- Generation of a standalone HTML5 dashboard (`dashboard.html`) containing an interactive 3D macromolecular viewer (self-contained offline software 3D projection engine by default with zero automatic third-party network calls, plus automatic WebGL `3Dmol.js` activation when a local bundle is supplied), on-demand `.pdb` / `.cif` file loading, biophysical structure inspection, alignment coverage tracks, sequence-vs-significance scatter plots, and keyboard-accessible filterable alignment tables.
 
 ---
 
@@ -25,7 +25,7 @@ Foldseek compares three-dimensional atomic coordinates rather than 1D amino acid
 
 - **Experimental structures (X-ray crystallography, cryo-EM, NMR)**: Download the `.pdb` or `.cif` file from [RCSB Protein Data Bank](https://www.rcsb.org/).
 - **Predicted structures**: Download the `.pdb` or `.cif` model from the [AlphaFold Protein Structure Database](https://alphafold.ebi.ac.uk/) using a UniProt accession, or export the coordinate file from your structure prediction workflow.
-- **Data governance**: Live Foldseek searches transmit the coordinate file over HTTPS to the public Foldseek server (`https://search.foldseek.com`). Verify institutional approval before submitting confidential or unpublished structures. Inspecting a `.pdb` or `.cif` file locally inside `dashboard.html` without clicking **Search Foldseek** keeps all coordinates in local browser memory.
+- **Data governance**: Live Foldseek searches transmit the coordinate file over HTTPS to the public Foldseek server (`https://search.foldseek.com`). Verify institutional approval before submitting confidential or unpublished structures. Opening `dashboard.html` and inspecting a `.pdb` or `.cif` file locally runs entirely in browser memory with zero third-party network calls; clicking **Search Foldseek** prompts for explicit confirmation prior to transmission.
 
 ### 2.2 Workflow A: Using Natural-Language Prompts in an AI Assistant
 
@@ -49,7 +49,7 @@ Prompt:
 
 What happens:
 1. The assistant computes Query Coverage (`Q-Cov`) across all hits, distinguishes global fold alignments (`Q-Cov >= 80%`) from partial motif alignments (`Q-Cov < 50%`), and generates `dashboard.html`.
-2. Opening `dashboard.html` lets you click any row in the table or alignment map to highlight the exact aligned residue range on the 3D protein model.
+2. Opening `dashboard.html` lets you select any row in the table or alignment map (via mouse or keyboard) to highlight the exact aligned residue range on the 3D protein model.
 
 #### Example 3: What Happens When Only a Sequence or Accession ID Is Provided
 If you ask:
@@ -61,18 +61,18 @@ The assistant stops before making any network request, explains that Foldseek re
 
 You can inspect macromolecular structures and explore homology results without running terminal commands:
 
-1. Open `dashboard.html` directly in any modern desktop web browser.
+1. Open `dashboard.html` directly in a desktop web browser.
 2. Load your own coordinate file on demand using any of three methods:
-   - Click **Load PDB / CIF** in the top bar and select a `.pdb`, `.ent`, `.cif`, or `.mmcif` file from your computer.
+   - Click **Load PDB / CIF** in the navigation bar and select a `.pdb`, `.ent`, `.cif`, or `.mmcif` file from your computer.
    - Click **Open .PDB** in the 3D Structure Viewport toolbar.
    - Drag and drop a `.pdb` or `.cif` file directly onto the 3D Structure Viewport.
 3. Explore the loaded macromolecule interactively:
    - Use **Style** to switch between `Cartoon + Sidechains`, `Cartoon Ribbon`, `Surface + Cartoon`, `Ball & Stick`, and `Spacefill (VDW)`.
    - Use **Color** to color residues by `Secondary Structure` (alpha-helices vs. beta-sheets), `B-Factor / pLDDT` (crystallographic disorder or AlphaFold confidence), `N-to-C Spectrum`, `Alignment Depth`, or `Chain / Heteroatom`.
-   - Inspect the **Structure Details** panel on the right to view Radius of Gyration, 3D Bounding Box dimensions, alpha-helix and beta-sheet percentages, bound `HETATM` cofactors/ligands, chain inventory, secondary structure segments, and the interactive amino acid sequence (click any helix, strand, or residue to highlight it in 3D).
+   - Inspect the **Structure Details** panel on the right to view Radius of Gyration, 3D Bounding Box dimensions, alpha-helix and beta-sheet percentages, bound `HETATM` cofactors/ligands, chain inventory, secondary structure segments, and the interactive amino acid sequence (select any helix, strand, or residue to highlight it in 3D).
 4. Optional live search or result loading:
-   - Click **Search Foldseek** in the top bar (when connected to the internet) to submit the currently loaded structure to `pdb100` and `afdb50` and populate all charts and tables automatically.
-   - Click **Load Hits .JSON** to pair a previously saved Foldseek JSON result file with your structure, or click **Export CSV** / **Export MD** to download filtered tables for spreadsheets and manuscripts.
+   - Click **Search Foldseek** in the navigation bar (when connected to the internet) and confirm the external transfer dialog to submit the active structure to `https://search.foldseek.com` and populate all charts and tables automatically.
+   - Click **Load Hits JSON** to pair a previously saved Foldseek JSON result file with your structure, or click **Export CSV** / **Export Markdown** to download filtered tables for spreadsheets and manuscripts.
 
 ---
 
@@ -101,7 +101,7 @@ All commands below use relative paths executed from the project root directory (
 
 ### 4.1 Run the Automated Test Suite
 
-Execute the unit, smoke, and end-to-end system tests against the bundled synthetic protein fixtures:
+Execute the unit, smoke, end-to-end system, and security/accessibility tests against the bundled synthetic protein fixtures:
 
 ```bash
 # Using uv
@@ -169,12 +169,13 @@ All paths below are relative to the project root directory (`.`):
 
 ```text
 .
-|-- DESIGN.md                                  # Dashboard visual architecture and theme tokens
+|-- DESIGN.md                                  # Dashboard visual architecture, contrast, and layout tokens
 |-- LICENSE                                    # Apache License 2.0
 |-- README.md                                  # Project documentation and user guides
+|-- SECURITY_AUDIT.md                          # Security, privacy, and accessibility audit report
 |-- SKILL.md                                   # Primary agent skill instructions and guardrails
 |-- SKILL_LICENSES.md                          # Upstream Foldseek service and license notices
-|-- dashboard.html                             # Standalone interactive 3D and alignment dashboard
+|-- dashboard.html                             # Standalone offline-first interactive 3D and alignment dashboard
 |-- requirements.txt                           # Python runtime and test dependencies
 |-- assets/
 |   |-- dashboard_payload_schema.json          # JSON Schema for compiled dashboard payload
@@ -182,17 +183,25 @@ All paths below are relative to the project root directory (`.`):
 |   `-- foldseek_skill_overview.png            # Architecture and dashboard workflow diagram
 |-- documents/
 |   `-- prd.md                                 # Product Requirement Document
+|-- legal/
+|   |-- cookies.md                             # Draft cookie and local storage policy template
+|   |-- privacy.md                             # Draft privacy policy template
+|   |-- refunds.md                             # Draft refund policy template
+|   `-- terms.md                               # Draft terms of service template
 |-- references/
 |   |-- citation.bib                           # BibTeX reference entry (vanKempen2023)
 |   |-- dashboard_schema.md                    # Dashboard payload field documentation
 |   `-- databases_and_metrics.md               # Foldseek database catalog and alignment metrics
 |-- sample_data/
-|   |-- sample_foldseek_results.json           # Synthetic Foldseek alignment payload fixture
+|   |-- sample_foldseek_results.json           # Synthetic beta-grasp Foldseek alignment fixture
+|   |-- sample_foldseek_results_2.json         # Synthetic dimeric heme-globin Foldseek alignment fixture
 |   |-- sample_query.cif                       # Synthetic 60-residue all-atom mmCIF fixture
-|   `-- sample_query.pdb                       # Synthetic 60-residue all-atom PDB fixture
+|   |-- sample_query.pdb                       # Synthetic 60-residue all-atom PDB fixture
+|   |-- sample_query_2.cif                     # Synthetic 96-residue dimeric mmCIF fixture
+|   `-- sample_query_2.pdb                     # Synthetic 96-residue dimeric PDB fixture
 |-- scripts/
-|   |-- generate_dashboard.py                  # Standalone HTML5 dashboard compiler
-|   |-- run_pipeline.py                        # End-to-end search, report, and dashboard CLI
+|   |-- generate_dashboard.py                  # Standalone HTML5 dashboard compiler with CSP hashing
+|   |-- run_pipeline.py                        # End-to-end search, report, dashboard, and local HTTP CLI
 |   |-- search.py                              # Foldseek REST API client and Markdown emitter
 |   |-- visualize_alignments.py                # Alignment normalizer and functional clusterer
 |   `-- visualize_structure.py                 # PDB/mmCIF coordinate and secondary structure parser
@@ -206,6 +215,7 @@ All paths below are relative to the project root directory (`.`):
 |       `-- scripts -> ../../scripts
 `-- tests/
     |-- conftest.py                            # Shared pytest fixtures and path configuration
+    |-- test_security_and_accessibility.py     # Security, CSP, HTTP header, and accessibility tests
     |-- test_smoke_cli.py                      # Subprocess CLI and guardrail smoke tests
     |-- test_system_pipeline.py                # End-to-end pipeline, dashboard, and repository tests
     |-- test_unit_alignments.py                # Alignment math, regime, and clustering unit tests
