@@ -128,7 +128,7 @@ def build_dashboard_payload(
             raise FileNotFoundError(
                 f"Foldseek JSON results file not found at '{results_data}'."
             )
-        loaded = json.loads(res_path.read_text(encoding="utf-8"))
+        loaded = json.loads(res_path.read_text(encoding="utf-8-sig"))
         if not isinstance(loaded, dict):
             raise ValueError(
                 f"Foldseek JSON results file '{results_data}' must contain a JSON object."
@@ -172,12 +172,8 @@ def build_dashboard_payload(
 
 def _safe_json_for_script_tag(data: dict[str, Any]) -> str:
     """Serialize JSON safely for embedding inside an HTML `<script type="application/json">` tag."""
-    raw = json.dumps(data, ensure_ascii=True, separators=(",", ":"))
-    return (
-        raw.replace("</", "<\\/")
-        .replace("<!--", "<\\!--")
-        .replace("-->", "--\\>")
-    )
+    raw = json.dumps(data, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+    return raw.replace("<", "\\u003c").replace(">", "\\u003e")
 
 
 def compute_app_script_csp_hash(template_html: str) -> str:
@@ -234,9 +230,11 @@ def build_dashboard(
         template_html,
     )
 
+    if not str(output_html).strip():
+        raise ValueError("Output HTML path (--output) must be a non-empty file path.")
     out_path = Path(output_html)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(rendered_html, encoding="utf-8")
+    out_path.write_text(rendered_html, encoding="utf-8", newline="\n")
     LOGGER.info("Generated standalone Foldseek dashboard at %s", out_path)
     return out_path
 
@@ -277,7 +275,7 @@ def main(argv: list[str] | None = None) -> int:
             output_html=args.output,
             title=args.title,
         )
-    except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+    except (FileNotFoundError, ValueError, json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     return 0

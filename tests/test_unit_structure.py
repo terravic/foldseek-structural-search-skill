@@ -155,3 +155,140 @@ def test_infer_target_structure_urls() -> None:
     none_url, none_fmt = visualize_structure.infer_target_structure_url("MGYP001234567890", "mgnify_esm30")
     assert none_url is None
     assert none_fmt is None
+
+    af_frag_url, af_frag_fmt = visualize_structure.infer_target_structure_url("AF-P12345-F2", "afdb50")
+    assert af_frag_url == "https://alphafold.ebi.ac.uk/files/AF-P12345-F2-model_v4.cif"
+    assert af_frag_fmt == "cif"
+
+    af_bare_url, af_bare_fmt = visualize_structure.infer_target_structure_url("P69905", "afdb50")
+    assert af_bare_url == "https://alphafold.ebi.ac.uk/files/AF-P69905-F1-model_v4.cif"
+    assert af_bare_fmt == "cif"
+
+
+def test_rejects_non_finite_coordinates_and_sanitizes_bfactors(tmp_path: Path) -> None:
+    pdb_file = tmp_path / "nonfinite.pdb"
+    pdb_file.write_text(
+        "\n".join(
+            [
+                "ATOM      1  CA  ALA A   1         nan   2.000   3.000  1.00 85.00           C",
+                "ATOM      2  CA  GLY A   2         inf   2.000   3.000  1.00 85.00           C",
+                "ATOM      3  CA  VAL A   3       1.000   2.000   3.000  1.00   nan           C",
+                "ATOM      4  CA  LEU A   4       4.800   2.100   3.200  1.00   inf           C",
+                "END",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    meta = visualize_structure.parse_structure_metadata(pdb_file)
+    assert meta["residue_count"] == 2
+    assert meta["atom_count"] == 2
+    assert meta["mean_bfactor"] == 0.0
+    assert [pt["res"] for pt in meta["ca_trace"]] == [3, 4]
+
+    cif_file = tmp_path / "nonfinite.cif"
+    cif_file.write_text(
+        "\n".join(
+            [
+                "data_TEST",
+                "loop_",
+                "_atom_site.group_PDB",
+                "_atom_site.label_atom_id",
+                "_atom_site.label_comp_id",
+                "_atom_site.auth_asym_id",
+                "_atom_site.label_seq_id",
+                "_atom_site.Cartn_x",
+                "_atom_site.Cartn_y",
+                "_atom_site.Cartn_z",
+                "_atom_site.B_iso_or_equiv",
+                "_atom_site.type_symbol",
+                "ATOM CA ALA A 1 nan 2.0 3.0 80.0 C",
+                "ATOM CA GLY A 2 1.0 -inf 3.0 80.0 C",
+                "ATOM CA VAL A 3 1.0 2.0 3.0 inf C",
+                "ATOM CA LEU A 4 4.8 2.1 3.2 nan C",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    cif_meta = visualize_structure.parse_structure_metadata(cif_file)
+    assert cif_meta["residue_count"] == 2
+    assert cif_meta["mean_bfactor"] == 0.0
+
+
+def test_pdb_utf8_bom_insertion_codes_and_leading_digit_hydrogens(tmp_path: Path) -> None:
+    pdb_file = tmp_path / "bom_ins_h.pdb"
+    pdb_text = "\n".join(
+        [
+            "ATOM      1  CA  ALA A  52       1.000   2.000   3.000  1.00 85.00           C",
+            "ATOM      2 1HB  ALA A  52       1.500   2.500   3.500  1.00 85.00",
+            "ATOM      3  CA  GLY A  52A      4.800   2.100   3.200  1.00 86.00           C",
+            "ATOM      4  CA  SER A  52B      8.600   2.200   3.400  1.00 87.00           C",
+            "END",
+        ]
+    ) + "\n"
+    pdb_file.write_bytes(b"\xef\xbb\xbf" + pdb_text.encode("utf-8"))
+
+    meta = visualize_structure.parse_structure_metadata(pdb_file)
+    assert meta["atom_count"] == 3
+    assert meta["residue_count"] == 3
+    assert len(meta["ca_trace"]) == 3
+    assert all(at["e"] != "1" and at["e"] != "H" for at in meta["atoms"])
+
+
+def test_backbone_atoms_retained_past_embedded_atom_cap(tmp_path: Path) -> None:
+    lines: list[str] = []
+    serial = 1
+    # 500 residues * 8 heavy atoms = 4000 atoms (> MAX_EMBEDDED_ATOMS=3500)
+    atom_names = ["N", "CA", "C", "O", "CB", "CG", "CD", "CE"]
+    for res_seq in range(1, 501):
+        for offset, aname in enumerate(atom_names):
+            x = res_seq * 1.5 + offset * 0.1
+            lines.append(
+                f"ATOM  {serial:5d}  {aname:<3s} LYS A{res_seq:4d}    {x:8.3f}   1.000   2.000  1.00 80.00           C"
+            )
+            serial += 1
+    lines.append("END")
+    big_pdb = tmp_path / "large_protein.pdb"
+    big_pdb.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    meta = visualize_structure.parse_structure_metadata(big_pdb)
+    assert meta["atom_count"] == 4000
+    assert len(meta["atoms"]) == visualize_structure.MAX_EMBEDDED_ATOMS
+    retained_ca_residues = {at["r"] for at in meta["atoms"] if at["n"] == "CA"}
+    assert 500 in retained_ca_residues
+    assert len(retained_ca_residues) == 500
+
+
+def test_mmcif_comments_and_multiline_semicolon_fields(tmp_path: Path) -> None:
+    cif_file = tmp_path / "multiline_comments.cif"
+    cif_file.write_text(
+        "\n".join(
+            [
+                "data_MULTILINE",
+                "loop_",
+                "_atom_site.group_PDB",
+                "_atom_site.label_atom_id",
+                "_atom_site.label_comp_id",
+                "_atom_site.auth_asym_id",
+                "_atom_site.label_seq_id",
+                "_atom_site.Cartn_x",
+                "_atom_site.Cartn_y",
+                "_atom_site.Cartn_z",
+                "_atom_site.B_iso_or_equiv",
+                "_atom_site.type_symbol",
+                "_atom_site.pdbx_formal_charge",
+                "ATOM CA ALA A 1 1.0 2.0 3.0 80.0 C",
+                ";0",
+                ";",
+                "# inline comment inside _atom_site loop",
+                "ATOM CA GLY A 2 4.8 2.1 3.2 82.0 C 0",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    meta = visualize_structure.parse_structure_metadata(cif_file)
+    assert meta["residue_count"] == 2
+    assert meta["atom_count"] == 2
+    assert [pt["res"] for pt in meta["ca_trace"]] == [1, 2]

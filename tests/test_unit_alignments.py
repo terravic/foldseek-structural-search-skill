@@ -80,6 +80,19 @@ def test_homology_regime_classification() -> None:
         visualize_alignments.classify_homology_regime(0.68, 25.0, 40.0)
         == visualize_alignments.REGIME_PARTIAL_MOTIF
     )
+    # High probability but low query coverage (< 50%) must classify as partial motif
+    assert (
+        visualize_alignments.classify_homology_regime(0.85, 25.0, 20.0)
+        == visualize_alignments.REGIME_PARTIAL_MOTIF
+    )
+    assert (
+        visualize_alignments.classify_homology_regime(0.95, 55.0, 49.9)
+        == visualize_alignments.REGIME_PARTIAL_MOTIF
+    )
+    assert (
+        visualize_alignments.classify_homology_regime(0.95, 55.0, 50.0)
+        == visualize_alignments.REGIME_HIGH_IDENTITY
+    )
     assert (
         visualize_alignments.classify_homology_regime(0.32, 19.0, 30.0)
         == visualize_alignments.REGIME_LOW_CONFIDENCE
@@ -146,3 +159,59 @@ def test_second_sample_fixture_analytics(project_root: Path) -> None:
     assert visualize_alignments.REGIME_TWILIGHT_ZONE in regimes
     assert visualize_alignments.REGIME_PARTIAL_MOTIF in regimes
     assert visualize_alignments.REGIME_LOW_CONFIDENCE in regimes
+
+
+def test_non_finite_alignment_metrics_are_sanitized() -> None:
+    raw = {
+        "results": [
+            {
+                "db": "pdb100",
+                "alignments": [
+                    {
+                        "target": "1UBQ_A Synthetic protein [Homo sapiens]",
+                        "eval": float("inf"),
+                        "prob": float("nan"),
+                        "seqId": float("inf"),
+                        "score": float("-inf"),
+                        "qStartPos": 1,
+                        "qEndPos": 50,
+                        "qLen": 60,
+                        "alnLength": 50,
+                    },
+                    {
+                        "target": "2UBQ_A Second target [Mus musculus]",
+                        "eval": float("nan"),
+                        "prob": float("inf"),
+                        "seqId": -5.0,
+                        "score": float("nan"),
+                        "qStartPos": 1,
+                        "qEndPos": 40,
+                        "qLen": 60,
+                        "alnLength": 40,
+                    },
+                ],
+            }
+        ]
+    }
+    analytics = visualize_alignments.build_alignment_analytics(raw, fallback_query_len=60)
+    serialized = json.dumps(analytics, allow_nan=False)
+    assert "NaN" not in serialized
+    assert "Infinity" not in serialized
+    for hit in analytics["hits"]:
+        assert hit["evalue"] == visualize_alignments.DEFAULT_EVALUE
+        assert hit["prob"] == 0.0
+        assert hit["seq_identity_pct"] == 0.0
+        assert hit["score"] == 0.0
+
+
+def test_visualize_alignments_cli_bom_and_empty_output(tmp_path: Path, capsys) -> None:
+    bom_json = tmp_path / "bom_results.json"
+    bom_json.write_bytes(b"\xef\xbb\xbf" + b'{"results": []}\n')
+    assert visualize_alignments.main([str(bom_json)]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["hits"] == []
+
+    assert visualize_alignments.main([str(bom_json), "-o", ""]) == 1
+    captured_err = capsys.readouterr()
+    assert captured_err.out == ""
+    assert "--output" in captured_err.err

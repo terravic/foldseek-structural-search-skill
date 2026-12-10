@@ -22,7 +22,7 @@ This document defines the visual, structural, and technical specifications for s
 * **Self-Contained Execution:** Dashboards execute inside standard browsers and sandboxed webviews using standard HTML5, CSS custom properties, and client-side JavaScript with zero remote CDN scripts or remote web fonts loaded on initial render.
 * **Content Security Policy:** Compiled dashboards embed a `<meta http-equiv="Content-Security-Policy">` header locking `default-src 'none'`, build-time `'sha256-...'` script hashing, `font-src 'self' data:`, and an explicit HTTPS `connect-src` allowlist (`search.foldseek.com`, `files.rcsb.org`, `alphafold.ebi.ac.uk`).
 * **Dynamic State Updates:** Interface components support incremental state updates, local file loading, and live data refresh without resetting scroll position or active camera state unless a new coordinate model is loaded.
-* **Standalone Output (`dashboard.html`):** Build workflows emit a self-contained `dashboard.html` file in the target output directory or project root that can be opened directly from disk or served over local HTTP with defensive security headers and optional Server-Sent Events (SSE).
+* **Standalone Output (`dashboard.html`):** Build workflows emit a self-contained `dashboard.html` file in the target output directory or project root that can be opened directly from disk or served over local HTTP with defensive security headers (with optional client-side `?sse=1` EventSource subscription when hosted behind an SSE-capable server).
 * **Empirical Data Rendering:** Views render computed structural coordinates, alignment metrics, provenance citations, and summary statistics from the active dataset.
 
 ---

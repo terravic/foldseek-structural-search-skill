@@ -113,7 +113,7 @@ def extract_evalue(hit: dict[str, Any], default: float = DEFAULT_EVALUE) -> floa
         if key in hit and hit[key] is not None:
             try:
                 val = float(hit[key])
-                if math.isnan(val) or val < 0.0:
+                if not math.isfinite(val) or val < 0.0:
                     return default
                 return val
             except (TypeError, ValueError):
@@ -166,7 +166,7 @@ def normalize_seq_identity(hit: dict[str, Any]) -> tuple[float, str]:
     except (TypeError, ValueError):
         return (0.0, "0.0%")
 
-    if val < 0.0 or math.isnan(val):
+    if val < 0.0 or not math.isfinite(val):
         return (0.0, "0.0%")
 
     if val <= 1.0:
@@ -198,13 +198,11 @@ def classify_homology_regime(
     """Classify a normalized structural match into one of four canonical homology regimes."""
     if prob < 0.5:
         return REGIME_LOW_CONFIDENCE
-    if prob >= 0.8:
-        if seq_identity_pct >= 30.0:
-            return REGIME_HIGH_IDENTITY
-        return REGIME_TWILIGHT_ZONE
-    # 0.5 <= prob < 0.8 (including partial motif matches with q_cov_pct < 50.0)
-    _ = q_cov_pct
-    return REGIME_PARTIAL_MOTIF
+    if q_cov_pct < 50.0 or prob < 0.8:
+        return REGIME_PARTIAL_MOTIF
+    if seq_identity_pct >= 30.0:
+        return REGIME_HIGH_IDENTITY
+    return REGIME_TWILIGHT_ZONE
 
 
 def parse_target_annotation(target_id: str) -> tuple[str, str, str]:
@@ -298,7 +296,7 @@ def extract_and_normalize_hits(
             prob_raw = float(hit.get("prob", 0.0) or 0.0)
         except (TypeError, ValueError):
             prob_raw = 0.0
-        prob = min(max(prob_raw, 0.0), 1.0)
+        prob = min(max(prob_raw, 0.0), 1.0) if math.isfinite(prob_raw) else 0.0
 
         q_cov_pct, q_cov_display = compute_query_coverage(hit)
         seq_id_pct, seq_id_display = normalize_seq_identity(hit)
@@ -333,6 +331,8 @@ def extract_and_normalize_hits(
 
         try:
             score = float(hit.get("score", hit.get("bits", 0.0)) or 0.0)
+            if not math.isfinite(score):
+                score = 0.0
         except (TypeError, ValueError):
             score = 0.0
 
@@ -574,14 +574,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("-o", "--output", help="Optional output path for normalized analytics JSON.")
     args = parser.parse_args(argv)
 
+    if args.output is not None and not args.output.strip():
+        print("Error: --output must be a non-empty file path.", file=sys.stderr)
+        return 1
+
     in_path = Path(args.results_json)
     if not in_path.is_file():
         print(f"Error: Foldseek results JSON not found at '{args.results_json}'.", file=sys.stderr)
         return 1
 
     try:
-        raw_data = json.loads(in_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
+        raw_data = json.loads(in_path.read_text(encoding="utf-8-sig"))
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
         print(f"Error: Invalid JSON in '{args.results_json}': {exc}", file=sys.stderr)
         return 1
 
@@ -594,10 +598,14 @@ def main(argv: list[str] | None = None) -> int:
 
     analytics = build_alignment_analytics(raw_data)
     serialized = json.dumps(analytics, indent=2)
-    if args.output:
-        out_path = Path(args.output)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(serialized + "\n", encoding="utf-8")
+    if args.output is not None:
+        try:
+            out_path = Path(args.output)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(serialized + "\n", encoding="utf-8")
+        except OSError as exc:
+            print(f"Error: Unable to write output '{args.output}': {exc}", file=sys.stderr)
+            return 1
     else:
         print(serialized)
     return 0

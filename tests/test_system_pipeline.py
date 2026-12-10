@@ -27,6 +27,54 @@ import run_pipeline
 import search
 
 
+def _assert_matches_schema(instance: Any, schema: dict[str, Any], path: str = "$") -> None:
+    """Recursively validate a JSON value against the subset of Draft 2020-12 JSON Schema used."""
+    expected_type = schema.get("type")
+    if expected_type is not None:
+        types = expected_type if isinstance(expected_type, list) else [expected_type]
+        matched = False
+        for t in types:
+            if t == "null" and instance is None:
+                matched = True
+            elif t == "boolean" and isinstance(instance, bool):
+                matched = True
+            elif t == "integer" and isinstance(instance, int) and not isinstance(instance, bool):
+                matched = True
+            elif t == "number" and isinstance(instance, (int, float)) and not isinstance(instance, bool):
+                matched = True
+            elif t == "string" and isinstance(instance, str):
+                matched = True
+            elif t == "array" and isinstance(instance, list):
+                matched = True
+            elif t == "object" and isinstance(instance, dict):
+                matched = True
+        assert matched, f"{path}: expected type {types}, got {type(instance).__name__}"
+
+    if "enum" in schema:
+        assert instance in schema["enum"], f"{path}: {instance!r} not in enum {schema['enum']}"
+    if isinstance(instance, str) and "minLength" in schema:
+        assert len(instance) >= schema["minLength"], f"{path}: length < {schema['minLength']}"
+    if isinstance(instance, (int, float)) and not isinstance(instance, bool):
+        if "minimum" in schema:
+            assert instance >= schema["minimum"], f"{path}: {instance} < {schema['minimum']}"
+        if "maximum" in schema:
+            assert instance <= schema["maximum"], f"{path}: {instance} > {schema['maximum']}"
+    if isinstance(instance, list):
+        if "maxItems" in schema:
+            assert len(instance) <= schema["maxItems"], f"{path}: len > {schema['maxItems']}"
+        item_schema = schema.get("items")
+        if isinstance(item_schema, dict):
+            for idx, item in enumerate(instance):
+                _assert_matches_schema(item, item_schema, f"{path}[{idx}]")
+    if isinstance(instance, dict):
+        for req_key in schema.get("required", []):
+            assert req_key in instance, f"{path}: missing required key {req_key!r}"
+        props = schema.get("properties", {})
+        for key, val in instance.items():
+            if key in props:
+                _assert_matches_schema(val, props[key], f"{path}.{key}")
+
+
 class FakeFoldseekHttpClient:
     """Deterministic fake HttpClient simulating Foldseek ticket submission and polling."""
 
@@ -190,8 +238,7 @@ def test_end_to_end_pipeline_and_dashboard_verification(
     schema = json.loads(
         (project_root / "assets" / "dashboard_payload_schema.json").read_text(encoding="utf-8")
     )
-    for req_key in schema["required"]:
-        assert req_key in embedded_payload
+    _assert_matches_schema(embedded_payload, schema)
     assert embedded_payload["query_structure"]["residue_count"] == 60
     assert embedded_payload["query_structure"]["atom_count"] == 475
     assert len(embedded_payload["query_structure"]["atoms"]) == 475

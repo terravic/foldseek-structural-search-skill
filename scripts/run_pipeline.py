@@ -27,8 +27,9 @@ import argparse
 from functools import partial
 import http.server
 import json
+import os
 from pathlib import Path
-import socketserver
+import re
 import sys
 from typing import Any
 
@@ -40,6 +41,11 @@ import generate_dashboard  # noqa: E402
 import search  # noqa: E402
 import visualize_alignments  # noqa: E402
 import visualize_structure  # noqa: E402
+
+
+def _md_cell(value: Any) -> str:
+    """Sanitize a value for safe embedding inside a Markdown table cell."""
+    return re.sub(r"[\r\n]+", " ", str(value)).replace("|", "\\|")
 
 
 def compose_synthesis_markdown(
@@ -59,14 +65,14 @@ def compose_synthesis_markdown(
         "",
         "| Metric | Value |",
         "|---|---|",
-        f"| Query Coordinate File | `{query_meta['filename']}` (`{query_meta['extension']}`) |",
-        f"| Detected Chains / Length | {', '.join(query_meta['chains']) or 'A'} ({kpis['query_len']} residues, {query_meta['atom_count']} atoms) |",
+        f"| Query Coordinate File | `{_md_cell(query_meta['filename'])}` (`{_md_cell(query_meta['extension'])}`) |",
+        f"| Detected Chains / Length | {_md_cell(', '.join(query_meta['chains']) or 'A')} ({kpis['query_len']} residues, {query_meta['atom_count']} atoms) |",
         f"| Mean Query B-factor / pLDDT | {query_meta['mean_bfactor']:.2f} (range {query_meta['min_bfactor']:.2f} - {query_meta['max_bfactor']:.2f}) |",
-        f"| Searched Databases | {', '.join(kpis['databases_searched']) or 'N/A'} |",
+        f"| Searched Databases | {_md_cell(', '.join(kpis['databases_searched']) or 'N/A')} |",
         f"| Total Structural Hits | {kpis['total_hits']} |",
         f"| High-Confidence Homologs (`Prob >= 0.90`) | {kpis['high_confidence_hits']} |",
         f"| Remote Twilight-Zone Homologs (`Prob >= 0.80`, `Seq ID < 30%`) | {kpis['twilight_zone_hits']} |",
-        f"| Best Hit (`Rank 1`) | `{kpis['best_hit_accession']}` (E-value `{kpis['best_hit_evalue']}`) |",
+        f"| Best Hit (`Rank 1`) | `{_md_cell(kpis['best_hit_accession'])}` (E-value `{_md_cell(kpis['best_hit_evalue'])}`) |",
         "",
         "## 2. Top Structural Homologues",
         "",
@@ -116,7 +122,7 @@ def compose_synthesis_markdown(
         )
         for cl in clusters:
             lines.append(
-                f"| {cl['label']} | {cl['count']} | {cl['mean_prob']:.3f} | `{cl.get('top_accession', '')}` |"
+                f"| {_md_cell(cl['label'])} | {cl['count']} | {cl['mean_prob']:.3f} | `{_md_cell(cl.get('top_accession', ''))}` |"
             )
 
     lines.extend(
@@ -143,13 +149,18 @@ def run_pipeline(
     workspace_root: Path | None = None,
 ) -> dict[str, Path]:
     """Execute full Foldseek search, Markdown synthesis, and dashboard generation pipeline."""
+    if not str(output_dir).strip():
+        raise ValueError("Output directory (--output_dir) must be a non-empty path.")
+    out_dir = Path(output_dir)
+    if out_dir.exists() and not out_dir.is_dir():
+        raise ValueError(f"Output directory '{output_dir}' exists and is not a directory.")
+
     validated_structure = visualize_structure.validate_structure_file(input_file)
     query_meta = visualize_structure.parse_structure_metadata(validated_structure)
     selected_dbs = search.validate_databases(databases)
 
     search.ensure_license_notification(workspace_root=workspace_root)
 
-    out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = validated_structure.stem
 
@@ -185,25 +196,36 @@ def run_pipeline(
     }
 
 
-_LOCAL_HTTP_CSP = (
-    "default-src 'none'; "
-    "script-src 'self' 'unsafe-inline'; "
-    "style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' data: blob:; "
-    "font-src 'self' data:; "
-    "connect-src 'self' https://search.foldseek.com https://files.rcsb.org https://alphafold.ebi.ac.uk; "
-    "base-uri 'none'; "
-    "form-action 'none'; "
-    "object-src 'none'; "
-    "frame-ancestors 'none'"
-)
+def _build_local_http_csp() -> str:
+    """Build hash-locked HTTP CSP matching the inline dashboard application script."""
+    tpl_path = generate_dashboard._SKILL_ROOT / "assets" / "dashboard_template.html"
+    script_src = (
+        generate_dashboard.compute_app_script_csp_hash(tpl_path.read_text(encoding="utf-8"))
+        if tpl_path.is_file()
+        else "'self'"
+    )
+    return (
+        "default-src 'none'; "
+        f"script-src 'self' {script_src}; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; "
+        "font-src 'self' data:; "
+        "connect-src 'self' https://search.foldseek.com https://files.rcsb.org https://alphafold.ebi.ac.uk; "
+        "base-uri 'none'; "
+        "form-action 'none'; "
+        "object-src 'none'; "
+        "frame-ancestors 'none'"
+    )
 
 
 class _HardenedDashboardHandler(http.server.SimpleHTTPRequestHandler):
     """Static file handler emitting defensive security headers and blocking directory listings."""
 
+    csp_header: str | None = None
+
     def end_headers(self) -> None:
-        self.send_header("Content-Security-Policy", _LOCAL_HTTP_CSP)
+        csp = self.csp_header or _build_local_http_csp()
+        self.send_header("Content-Security-Policy", csp)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -216,16 +238,25 @@ class _HardenedDashboardHandler(http.server.SimpleHTTPRequestHandler):
         return None
 
 
+class _LocalDashboardServer(http.server.ThreadingHTTPServer):
+    """Multi-threaded loopback HTTP server with platform-safe address reuse."""
+
+    daemon_threads = True
+    allow_reuse_address = os.name != "nt"
+
+
 def _serve_directory(directory: Path, port: int) -> None:
     """Serve the output directory over local HTTP for browser inspection."""
     if not (1 <= port <= 65535):
         raise ValueError(f"Invalid HTTP port {port}; expected an integer between 1 and 65535.")
-    handler = partial(_HardenedDashboardHandler, directory=str(directory))
 
-    class _ReusableTCPServer(socketserver.TCPServer):
-        allow_reuse_address = True
+    csp_value = _build_local_http_csp()
 
-    with _ReusableTCPServer(("127.0.0.1", port), handler) as httpd:
+    class _ConfiguredHandler(_HardenedDashboardHandler):
+        csp_header = csp_value
+
+    handler = partial(_ConfiguredHandler, directory=str(directory))
+    with _LocalDashboardServer(("127.0.0.1", port), handler) as httpd:
         print(f"Serving dashboard at http://127.0.0.1:{port}/dashboard.html (Ctrl+C to stop)")
         try:
             httpd.serve_forever()
@@ -290,6 +321,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
+    if args.serve and not (1 <= args.port <= 65535):
+        print(
+            f"Error: Invalid HTTP port {args.port}; expected an integer between 1 and 65535.",
+            file=sys.stderr,
+        )
+        return 1
+
     try:
         outputs = run_pipeline(
             input_file=args.input_file,
@@ -309,6 +347,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     print("Foldseek structural search pipeline completed.")
     print(f"  JSON payload:      {outputs['json']}")
     print(f"  Markdown report:   {outputs['markdown']}")
@@ -316,7 +356,11 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  Citation:          {generate_dashboard.FOLDSEEK_CITATION_TEXT}")
 
     if args.serve:
-        _serve_directory(Path(args.output_dir).resolve(), args.port)
+        try:
+            _serve_directory(Path(args.output_dir).resolve(), args.port)
+        except (ValueError, OSError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
     return 0
 
 

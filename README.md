@@ -172,7 +172,6 @@ All paths below are relative to the project root directory (`.`):
 |-- DESIGN.md                                  # Dashboard visual architecture, contrast, and layout tokens
 |-- LICENSE                                    # Apache License 2.0
 |-- README.md                                  # Project documentation and user guides
-|-- SECURITY_AUDIT.md                          # Security, privacy, and accessibility audit report
 |-- SKILL.md                                   # Primary agent skill instructions and guardrails
 |-- SKILL_LICENSES.md                          # Upstream Foldseek service and license notices
 |-- dashboard.html                             # Standalone offline-first interactive 3D and alignment dashboard

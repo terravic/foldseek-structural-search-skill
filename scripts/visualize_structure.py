@@ -35,9 +35,10 @@ LOGGER = logging.getLogger(__name__)
 
 ALLOWED_EXTENSIONS: frozenset[str] = frozenset({".pdb", ".cif", ".mmcif"})
 MAX_EMBEDDED_ATOMS: int = 3500
+_BACKBONE_ATOMS: frozenset[str] = frozenset({"N", "CA", "C", "O", "CB"})
 
 _UNIPROT_ACCESSION_RE = re.compile(
-    r"^(?:AF-)?([OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2})(?:-F\d+)?",
+    r"^(?:AF-)?([OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2})(?:-(F\d+))?",
     re.IGNORECASE,
 )
 _PDB_CHAIN_RE = re.compile(r"^([0-9][A-Za-z0-9]{3})(?:[_\-:.][A-Za-z0-9]+)?$")
@@ -129,6 +130,28 @@ def _infer_ca_secondary_structure(ca_trace: list[dict[str, Any]]) -> dict[tuple[
     return {(pt["chain"], pt["res"]): raw_labels[idx] for idx, pt in enumerate(ca_trace)}
 
 
+def _select_embedded_atoms(
+    atoms: list[dict[str, Any]],
+    limit: int = MAX_EMBEDDED_ATOMS,
+) -> list[dict[str, Any]]:
+    """Retain up to `limit` atoms, prioritizing backbone atoms across large structures."""
+    if len(atoms) <= limit:
+        return atoms
+    backbone_count = sum(1 for at in atoms if at["n"] in _BACKBONE_ATOMS)
+    sidechain_budget = max(0, limit - backbone_count)
+    selected: list[dict[str, Any]] = []
+    sidechain_kept = 0
+    for at in atoms:
+        if len(selected) >= limit:
+            break
+        if at["n"] in _BACKBONE_ATOMS:
+            selected.append(at)
+        elif sidechain_kept < sidechain_budget:
+            selected.append(at)
+            sidechain_kept += 1
+    return selected
+
+
 def _parse_pdb_coordinates(text: str) -> dict[str, Any]:
     """Extract structural summary, secondary structure, C-alpha trace, and heavy atoms from PDB text."""
     chains: list[str] = []
@@ -137,9 +160,9 @@ def _parse_pdb_coordinates(text: str) -> dict[str, Any]:
     res_numbers: list[int] = []
     bfactors: list[float] = []
     ss_map: dict[tuple[str, int], str] = {}
-    ca_by_res: dict[tuple[str, int], dict[str, Any]] = {}
-    o_by_res: dict[tuple[str, int], tuple[float, float, float]] = {}
-    fallback_by_res: dict[tuple[str, int], dict[str, Any]] = {}
+    ca_by_res: dict[tuple[str, int, str], dict[str, Any]] = {}
+    o_by_res: dict[tuple[str, int, str], tuple[float, float, float]] = {}
+    fallback_by_res: dict[tuple[str, int, str], dict[str, Any]] = {}
     atoms_list: list[dict[str, Any]] = []
     atom_count = 0
     in_first_model = True
@@ -184,10 +207,13 @@ def _parse_pdb_coordinates(text: str) -> dict[str, Any]:
             z = float(line[46:54].strip())
         except ValueError:
             continue
+        if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+            continue
 
         atom_name = line[12:16].strip()
-        elem = (line[76:78].strip() if len(line) >= 78 else "") or atom_name[:1]
-        if elem.upper() == "H":
+        inferred_elem = atom_name.lstrip("0123456789")[:1]
+        elem = (line[76:78].strip() if len(line) >= 78 else "") or inferred_elem
+        if elem.upper() in ("H", "D"):
             continue
 
         resn = line[17:20].strip() or "UNK"
@@ -200,7 +226,8 @@ def _parse_pdb_coordinates(text: str) -> dict[str, Any]:
         bfac = 0.0
         if len(line) >= 66:
             try:
-                bfac = float(line[60:66].strip())
+                bfac_val = float(line[60:66].strip())
+                bfac = bfac_val if math.isfinite(bfac_val) else 0.0
             except ValueError:
                 bfac = 0.0
 
@@ -209,11 +236,11 @@ def _parse_pdb_coordinates(text: str) -> dict[str, Any]:
         if chain not in seen_chains:
             seen_chains.add(chain)
             chains.append(chain)
-        residues.add((chain, res_seq, ins_code))
+        key = (chain, res_seq, ins_code)
+        residues.add(key)
         res_numbers.append(res_seq)
         bfactors.append(bfac)
 
-        key = (chain, res_seq)
         rx, ry, rz, rb = round(x, 3), round(y, 3), round(z, 3), round(bfac, 2)
         if atom_name == "O" and key not in o_by_res:
             o_by_res[key] = (rx, ry, rz)
@@ -232,38 +259,37 @@ def _parse_pdb_coordinates(text: str) -> dict[str, Any]:
         elif key not in fallback_by_res:
             fallback_by_res[key] = atom_entry
 
-        if len(atoms_list) < MAX_EMBEDDED_ATOMS or atom_name in ("N", "CA", "C", "O", "CB"):
-            if len(atoms_list) < MAX_EMBEDDED_ATOMS:
-                atoms_list.append(
-                    {
-                        "n": atom_name,
-                        "rn": resn,
-                        "c": chain,
-                        "r": res_seq,
-                        "x": rx,
-                        "y": ry,
-                        "z": rz,
-                        "b": rb,
-                        "e": elem.upper(),
-                    }
-                )
+        atoms_list.append(
+            {
+                "n": atom_name,
+                "rn": resn,
+                "c": chain,
+                "r": res_seq,
+                "x": rx,
+                "y": ry,
+                "z": rz,
+                "b": rb,
+                "e": elem.upper(),
+            }
+        )
 
     ordered_keys = sorted(
-        set(ca_by_res.keys()) | set(fallback_by_res.keys()), key=lambda k: (k[0], k[1])
+        set(ca_by_res.keys()) | set(fallback_by_res.keys()), key=lambda k: (k[0], k[1], k[2])
     )
-    ca_trace = [
-        dict(ca_by_res[k] if k in ca_by_res else fallback_by_res[k]) for k in ordered_keys
-    ]
+    ca_trace: list[dict[str, Any]] = []
+    for k in ordered_keys:
+        pt = dict(ca_by_res[k] if k in ca_by_res else fallback_by_res[k])
+        if k in o_by_res:
+            pt["ox"], pt["oy"], pt["oz"] = o_by_res[k]
+        ca_trace.append(pt)
 
     if not ss_map and ca_trace:
         ss_map = _infer_ca_secondary_structure(ca_trace)
 
     for pt in ca_trace:
-        key = (pt["chain"], pt["res"])
-        pt["ss"] = ss_map.get(key, "C")
-        if key in o_by_res:
-            pt["ox"], pt["oy"], pt["oz"] = o_by_res[key]
+        pt["ss"] = ss_map.get((pt["chain"], pt["res"]), "C")
 
+    atoms_list = _select_embedded_atoms(atoms_list)
     for at in atoms_list:
         at["ss"] = ss_map.get((at["c"], at["r"]), "C")
 
@@ -284,6 +310,18 @@ def _tokenize_cif_row(line: str) -> list[str]:
         return shlex.split(line, comments=False, posix=True)
     except ValueError:
         return line.split()
+
+
+def _consume_cif_semicolon_field(lines: list[str], idx: int) -> tuple[str, int]:
+    """Consume a column-0 semicolon-delimited mmCIF multiline text value."""
+    chunks = [lines[idx][1:]]
+    idx += 1
+    while idx < len(lines) and not lines[idx].startswith(";"):
+        chunks.append(lines[idx])
+        idx += 1
+    if idx < len(lines):
+        idx += 1
+    return ("\n".join(chunks).strip(), idx)
 
 
 def _parse_cif_coordinates(text: str) -> dict[str, Any]:
@@ -359,19 +397,22 @@ def _parse_cif_coordinates(text: str) -> dict[str, Any]:
                 )
                 row_tokens: list[str] = []
                 while idx < n_lines:
-                    rline = lines[idx].strip()
-                    if not rline:
+                    if lines[idx].startswith(";"):
+                        val, idx = _consume_cif_semicolon_field(lines, idx)
+                        row_tokens.append(val)
+                    else:
+                        rline = lines[idx].strip()
+                        if not rline or rline.startswith("#"):
+                            idx += 1
+                            continue
+                        if (
+                            rline == "loop_"
+                            or rline.startswith("_")
+                            or rline.startswith("data_")
+                        ):
+                            break
+                        row_tokens.extend(_tokenize_cif_row(rline))
                         idx += 1
-                        continue
-                    if (
-                        rline.startswith("#")
-                        or rline == "loop_"
-                        or rline.startswith("_")
-                        or rline.startswith("data_")
-                    ):
-                        break
-                    row_tokens.extend(_tokenize_cif_row(rline))
-                    idx += 1
                     while len(row_tokens) >= n_cols:
                         toks = row_tokens[:n_cols]
                         row_tokens = row_tokens[n_cols:]
@@ -413,25 +454,22 @@ def _parse_cif_coordinates(text: str) -> dict[str, Any]:
 
                 row_tokens = []
                 while idx < n_lines:
-                    rline = lines[idx].strip()
-                    if not rline:
-                        idx += 1
-                        continue
-                    if (
-                        rline.startswith("#")
-                        or rline == "loop_"
-                        or rline.startswith("_")
-                        or rline.startswith("data_")
-                    ):
-                        break
-                    if rline.startswith(";"):
-                        idx += 1
-                        while idx < n_lines and not lines[idx].startswith(";"):
+                    if lines[idx].startswith(";"):
+                        val, idx = _consume_cif_semicolon_field(lines, idx)
+                        row_tokens.append(val)
+                    else:
+                        rline = lines[idx].strip()
+                        if not rline or rline.startswith("#"):
                             idx += 1
+                            continue
+                        if (
+                            rline == "loop_"
+                            or rline.startswith("_")
+                            or rline.startswith("data_")
+                        ):
+                            break
+                        row_tokens.extend(_tokenize_cif_row(rline))
                         idx += 1
-                        continue
-                    row_tokens.extend(_tokenize_cif_row(rline))
-                    idx += 1
                     while len(row_tokens) >= n_cols:
                         tokens = row_tokens[:n_cols]
                         row_tokens = row_tokens[n_cols:]
@@ -453,6 +491,8 @@ def _parse_cif_coordinates(text: str) -> dict[str, Any]:
                             z = float(tokens[z_col])
                         except ValueError:
                             continue
+                        if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+                            continue
 
                         raw_seq = (
                             tokens[seq_col]
@@ -472,9 +512,9 @@ def _parse_cif_coordinates(text: str) -> dict[str, Any]:
                         elem = (
                             tokens[elem_col]
                             if elem_col is not None and tokens[elem_col] not in (".", "?")
-                            else atom_name[:1]
+                            else atom_name.lstrip("0123456789")[:1]
                         )
-                        if elem.upper() == "H":
+                        if elem.upper() in ("H", "D"):
                             continue
 
                         chain = (
@@ -490,7 +530,8 @@ def _parse_cif_coordinates(text: str) -> dict[str, Any]:
                         bfac = 0.0
                         if b_col is not None and tokens[b_col] not in (".", "?"):
                             try:
-                                bfac = float(tokens[b_col])
+                                bfac_val = float(tokens[b_col])
+                                bfac = bfac_val if math.isfinite(bfac_val) else 0.0
                             except ValueError:
                                 bfac = 0.0
 
@@ -521,20 +562,19 @@ def _parse_cif_coordinates(text: str) -> dict[str, Any]:
                         elif key not in fallback_by_res:
                             fallback_by_res[key] = atom_entry
 
-                        if len(atoms_list) < MAX_EMBEDDED_ATOMS:
-                            atoms_list.append(
-                                {
-                                    "n": atom_name,
-                                    "rn": resn,
-                                    "c": chain,
-                                    "r": res_seq,
-                                    "x": rx,
-                                    "y": ry,
-                                    "z": rz,
-                                    "b": rb,
-                                    "e": elem.upper(),
-                                }
-                            )
+                        atoms_list.append(
+                            {
+                                "n": atom_name,
+                                "rn": resn,
+                                "c": chain,
+                                "r": res_seq,
+                                "x": rx,
+                                "y": ry,
+                                "z": rz,
+                                "b": rb,
+                                "e": elem.upper(),
+                            }
+                        )
                 continue
         idx += 1
 
@@ -554,6 +594,7 @@ def _parse_cif_coordinates(text: str) -> dict[str, Any]:
         if key in o_by_res:
             pt["ox"], pt["oy"], pt["oz"] = o_by_res[key]
 
+    atoms_list = _select_embedded_atoms(atoms_list)
     for at in atoms_list:
         at["ss"] = ss_map.get((at["c"], at["r"]), "C")
 
@@ -571,7 +612,7 @@ def _parse_cif_coordinates(text: str) -> dict[str, Any]:
 def parse_structure_metadata(file_path: str | Path) -> dict[str, Any]:
     """Parse a .pdb, .cif, or .mmcif file into dashboard metadata, all-atom records, and raw text."""
     validated = validate_structure_file(file_path)
-    raw_text = validated.read_text(encoding="utf-8", errors="replace")
+    raw_text = validated.read_text(encoding="utf-8-sig", errors="replace")
     suffix = validated.suffix.lower()
     viewer_format = "pdb" if suffix == ".pdb" else "cif"
 
@@ -623,8 +664,9 @@ def infer_target_structure_url(
     af_match = _UNIPROT_ACCESSION_RE.match(clean_acc)
     if af_match and (clean_acc.upper().startswith("AF-") or db_lower.startswith("afdb")):
         uniprot_id = af_match.group(1).upper()
+        fragment = (af_match.group(2) or "F1").upper()
         return (
-            f"https://alphafold.ebi.ac.uk/files/AF-{uniprot_id}-F1-model_v4.cif",
+            f"https://alphafold.ebi.ac.uk/files/AF-{uniprot_id}-{fragment}-model_v4.cif",
             "cif",
         )
 

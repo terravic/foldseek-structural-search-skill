@@ -34,6 +34,7 @@ import argparse
 from datetime import datetime, timezone
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -53,6 +54,21 @@ if str(_SCRIPTS_DIR) not in sys.path:
 import generate_dashboard  # noqa: E402
 import visualize_alignments  # noqa: E402
 import visualize_structure  # noqa: E402
+
+class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Reject redirects that downgrade from HTTPS or leave the origin host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        target = urllib.parse.urlparse(resolved)
+        origin = urllib.parse.urlparse(req.full_url)
+        if (
+            target.scheme.lower() != "https"
+            or target.netloc.lower() != origin.netloc.lower()
+        ):
+            raise urllib.error.URLError(f"Blocked unsafe redirect to {newurl!r}")
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
 
 try:
     from polite_http import HttpError  # type: ignore[import-not-found]
@@ -75,48 +91,61 @@ except ModuleNotFoundError:  # pragma: no cover - fallback for bare system Pytho
             self.body = body
             self.url = url
 
-    class _FallbackHttpClient:
-        """Rate-limited stdlib urllib fallback matching polite_http.HttpClient."""
+    http_client = None  # type: ignore[assignment]
 
-        def __init__(self, base_url: str, qps: float = 1.0) -> None:
-            self.base_url = base_url
-            self.min_interval = 1.0 / max(qps, 0.01)
-            self._last_call = 0.0
 
-        def fetch_json(
-            self,
-            url: str,
-            *,
-            method: str = "GET",
-            headers: dict[str, str] | None = None,
-            data: bytes | None = None,
-            timeout: float = 30.0,
-        ) -> Any:
-            parsed = urllib.parse.urlparse(url)
-            if parsed.scheme.lower() != "https" or not parsed.netloc:
-                raise ValueError(f"Only HTTPS URLs are permitted: {url!r}")
-            elapsed = time.monotonic() - self._last_call
-            if elapsed < self.min_interval:
-                time.sleep(self.min_interval - elapsed)
-            self._last_call = time.monotonic()
-            req_headers = {"User-Agent": "foldseek-structural-search/1.0"}
-            if headers:
-                req_headers.update(headers)
-            req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+class _FallbackHttpClient:
+    """Rate-limited stdlib urllib fallback matching polite_http.HttpClient."""
+
+    def __init__(self, base_url: str, qps: float = 1.0) -> None:
+        self.base_url = base_url
+        self.min_interval = 1.0 / max(qps, 0.01)
+        self._last_call = 0.0
+
+    def fetch_json(
+        self,
+        url: str,
+        *,
+        method: str = "GET",
+        headers: dict[str, str] | None = None,
+        data: bytes | None = None,
+        timeout: float = 30.0,
+    ) -> Any:
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme.lower() != "https" or not parsed.netloc:
+            raise ValueError(f"Only HTTPS URLs are permitted: {url!r}")
+        elapsed = time.monotonic() - self._last_call
+        if elapsed < self.min_interval:
+            time.sleep(self.min_interval - elapsed)
+        self._last_call = time.monotonic()
+        req_headers = {"User-Agent": "foldseek-structural-search/1.0"}
+        if headers:
+            req_headers.update(headers)
+        req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            _HttpsOnlyRedirectHandler(),
+        )
+        try:
+            with opener.open(req, timeout=timeout) as resp:  # noqa: S310
+                raw = resp.read().decode("utf-8")
+                return json.loads(raw)
+        except urllib.error.HTTPError as exc:
             try:
-                with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
-                    raw = resp.read().decode("utf-8")
-                    return json.loads(raw)
-            except urllib.error.HTTPError as exc:
                 err_body = exc.read()
-                raise HttpError(
-                    f"HTTP Error {exc.code} while fetching {url}",
-                    status_code=exc.code,
-                    body=err_body,
-                    url=url,
-                ) from exc
-            except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
-                raise HttpError(f"Network error fetching {url}: {exc}", url=url) from exc
+            finally:
+                exc.close()
+            raise HttpError(
+                f"HTTP Error {exc.code} while fetching {url}",
+                status_code=exc.code,
+                body=err_body,
+                url=url,
+            ) from exc
+        except (urllib.error.URLError, OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise HttpError(f"Network error fetching {url}: {exc}", url=url) from exc
+
+
+if http_client is None:  # pragma: no cover - fallback for bare system Python without uv
 
     class _FallbackModule:
         HttpClient = _FallbackHttpClient
@@ -154,9 +183,18 @@ LICENSE_NOTICE_LINE = (
 
 def resolve_workspace_root() -> Path:
     """Resolve workspace root directory for `.licenses/` storage without hardcoded paths."""
-    env_override = os.environ.get("FOLDSEEK_WORKSPACE_ROOT", "").strip()
-    if env_override:
-        return Path(env_override).resolve()
+    if "FOLDSEEK_WORKSPACE_ROOT" in os.environ:
+        env_override = os.environ["FOLDSEEK_WORKSPACE_ROOT"].strip()
+        if not env_override:
+            raise ValueError(
+                "FOLDSEEK_WORKSPACE_ROOT is set but empty; provide a valid directory path."
+            )
+        resolved = Path(env_override).expanduser().resolve()
+        if resolved.exists() and not resolved.is_dir():
+            raise ValueError(
+                f"FOLDSEEK_WORKSPACE_ROOT '{resolved}' is not a directory."
+            )
+        return resolved
 
     # Check if installed inside `<monorepo>/skills/foldseek_structural_search`
     monorepo_candidate = _SKILL_ROOT.parent.parent
@@ -274,8 +312,11 @@ def load_mock_results(selected_dbs: list[str]) -> dict[str, Any]:
         filtered_groups = [
             grp for grp in all_groups if isinstance(grp, dict) and grp.get("db") in selected_dbs
         ]
-        if filtered_groups:
-            return {"query": raw.get("query", {}), "results": filtered_groups}
+        present = {grp.get("db") for grp in filtered_groups}
+        for db in selected_dbs:
+            if db not in present:
+                filtered_groups.append({"db": db, "alignments": []})
+        return {"query": raw.get("query", {}), "results": filtered_groups}
     return raw
 
 
@@ -290,11 +331,27 @@ def submit_and_poll_foldseek(
 ) -> dict[str, Any]:
     """Submit structure file to Foldseek API in `3diaa` mode, poll ticket, and return JSON."""
     http = client or CLIENT
-    effective_max_poll = (
-        max_poll_secs
-        if max_poll_secs is not None
-        else float(os.environ.get("FOLDSEEK_MAX_POLL_SECONDS", "600"))
-    )
+    if max_poll_secs is not None:
+        try:
+            effective_max_poll = float(max_poll_secs)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"Invalid max_poll_secs={max_poll_secs!r}: expected a positive finite number."
+            ) from exc
+    elif "FOLDSEEK_MAX_POLL_SECONDS" in os.environ:
+        raw_poll = os.environ["FOLDSEEK_MAX_POLL_SECONDS"].strip()
+        try:
+            effective_max_poll = float(raw_poll)
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid FOLDSEEK_MAX_POLL_SECONDS={raw_poll!r}: expected a positive finite number."
+            ) from exc
+    else:
+        effective_max_poll = 600.0
+    if not math.isfinite(effective_max_poll) or effective_max_poll <= 0:
+        raise ValueError(
+            f"Invalid FOLDSEEK_MAX_POLL_SECONDS ({effective_max_poll!r}): must be > 0 and finite."
+        )
 
     body_bytes, content_type = build_multipart_payload(
         fields={"mode": "3diaa", "database[]": selected_dbs},
@@ -334,12 +391,13 @@ def submit_and_poll_foldseek(
             raise RuntimeError(
                 f"Foldseek server returned ERROR status for ticket '{ticket_id}'."
             )
-        if (time.monotonic() - started) >= effective_max_poll:
+        elapsed = time.monotonic() - started
+        if elapsed >= effective_max_poll:
             raise TimeoutError(
                 f"Timed out waiting for Foldseek ticket '{ticket_id}' after {effective_max_poll:.0f}s."
             )
         if poll_interval_secs > 0:
-            time.sleep(poll_interval_secs)
+            time.sleep(min(poll_interval_secs, max(0.0, effective_max_poll - elapsed)))
 
     if finalization_wait_secs > 0:
         time.sleep(finalization_wait_secs)
@@ -364,7 +422,7 @@ def format_markdown_matches_table(
         "|---|---|---|---|---|---|",
     ]
     for hit in hits:
-        safe_target = str(hit["target_id"]).replace("|", "\\|")
+        safe_target = re.sub(r"[\r\n]+", " ", str(hit["target_id"])).replace("|", "\\|")
         lines.append(
             f"| {safe_target} | {hit['q_cov_display']} | {hit['prob_display']} | "
             f"{hit['evalue_display']} | {hit['seq_identity_display']} | {hit['aln_len']} |"
@@ -392,6 +450,11 @@ def execute_search(
     workspace_root: Path | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Validate inputs, run Foldseek search (or mock), write outputs, and return `(json_dict, markdown)`."""
+    if not str(output_json).strip():
+        raise ValueError("Output JSON path (--output) must be a non-empty file path.")
+    if dashboard_path is not None and not str(dashboard_path).strip():
+        raise ValueError("Dashboard output path (--dashboard) must be a non-empty file path.")
+
     validated_structure = visualize_structure.validate_structure_file(input_file)
     # Also verify non-zero coordinate records before submitting network requests
     visualize_structure.parse_structure_metadata(validated_structure)
@@ -412,7 +475,7 @@ def execute_search(
     out_json_path.parent.mkdir(parents=True, exist_ok=True)
     out_json_path.write_text(json.dumps(raw_results, indent=2) + "\n", encoding="utf-8")
 
-    if dashboard_path:
+    if dashboard_path is not None:
         generate_dashboard.build_dashboard(
             input_structure=validated_structure,
             results_json=raw_results,
@@ -490,6 +553,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stdout.write(markdown_table)
     return 0
 

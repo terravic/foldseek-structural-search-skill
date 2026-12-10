@@ -1605,7 +1605,10 @@
         try {
           var parsed = new URL(rawUrl.trim());
           if (parsed.protocol !== "https:") { return false; }
-          if (allowedHostsMap && !allowedHostsMap[parsed.hostname.toLowerCase()]) {
+          if (parsed.username || parsed.password) { return false; }
+          if (parsed.port && parsed.port !== "443") { return false; }
+          var host = parsed.hostname.toLowerCase();
+          if (allowedHostsMap && !Object.prototype.hasOwnProperty.call(allowedHostsMap, host)) {
             return false;
           }
           return true;
@@ -2103,8 +2106,11 @@
         return lerpHex(base, cpk, 0.45);
       }
 
-      function isResActive(res) {
+      function isResActive(res, chain) {
         if (!state.highlightRange) { return true; }
+        if (state.highlightRange.chain && chain && chain !== state.highlightRange.chain) {
+          return false;
+        }
         return res >= state.highlightRange.start && res <= state.highlightRange.end;
       }
 
@@ -2180,9 +2186,10 @@
 
         var modelAtoms = state.queryModel.selectedAtoms({});
         var resByHex = {};
+        var hlChain = state.highlightRange && state.highlightRange.chain ? state.highlightRange.chain : "";
         activeResList.forEach(function (r) {
           var meta = molScene.resByNum[r];
-          var hex = resolveResidueHex(meta ? meta.chain : "A", r, meta ? meta.b : 80, meta ? meta.ss : "C");
+          var hex = resolveResidueHex(hlChain || (meta ? meta.chain : "A"), r, meta ? meta.b : 80, meta ? meta.ss : "C");
           if (!resByHex[hex]) { resByHex[hex] = []; }
           resByHex[hex].push(r);
         });
@@ -2194,7 +2201,7 @@
 
         for (var idx = 0; idx < modelAtoms.length; idx++) {
           var ma = modelAtoms[idx];
-          var rActive = isResActive(ma.resi);
+          var rActive = isResActive(ma.resi, ma.chain);
           var resHex = rActive ? webglResidueColor(ma) : mutedHex;
           var atHex = rActive ? webglAtomColor(ma) : mutedHex;
           if (window.$3Dmol && window.$3Dmol.CC) {
@@ -2231,16 +2238,18 @@
           });
         } else if (state.repr === "cartoon") {
           Object.keys(resByHex).forEach(function (hex) {
+            var cSel = hlChain ? { chain: hlChain, resi: resByHex[hex] } : { resi: resByHex[hex] };
             state.queryModel.setStyle(
-              { resi: resByHex[hex] },
+              cSel,
               { cartoon: { color: hex, arrows: true, thickness: 0.34, opacity: 1.0 } }
             );
           });
         } else {
           // cartoon_sticks or surface (inner cartoon + covalent sidechain sticks)
           Object.keys(resByHex).forEach(function (hex) {
+            var csSel = hlChain ? { chain: hlChain, resi: resByHex[hex] } : { resi: resByHex[hex] };
             state.queryModel.setStyle(
-              { resi: resByHex[hex] },
+              csSel,
               { cartoon: { color: hex, arrows: true, thickness: 0.34, opacity: 1.0 } }
             );
           });
@@ -2262,8 +2271,11 @@
         }
 
         if (state.highlightRange && state.repr !== "sphere") {
+          var anchorSel = hlChain
+            ? { chain: hlChain, resi: [state.highlightRange.start, state.highlightRange.end], atom: ["CA"] }
+            : { resi: [state.highlightRange.start, state.highlightRange.end], atom: ["CA"] };
           state.queryModel.addStyle(
-            { resi: [state.highlightRange.start, state.highlightRange.end], atom: ["CA"] },
+            anchorSel,
             { sphere: { scale: 0.34, color: "#E11D48", opacity: 0.90 } }
           );
         }
@@ -2273,11 +2285,11 @@
             if (window.$3Dmol && window.$3Dmol.CC) {
               for (var sIdx = 0; sIdx < modelAtoms.length; sIdx++) {
                 var sa = modelAtoms[sIdx];
-                sa.color = window.$3Dmol.CC.color(isResActive(sa.resi) ? webglResidueColor(sa) : mutedHex);
+                sa.color = window.$3Dmol.CC.color(isResActive(sa.resi, sa.chain) ? webglResidueColor(sa) : mutedHex);
               }
             }
             var surfTarget = state.highlightRange
-              ? { model: state.queryModel, resi: activeResList }
+              ? (hlChain ? { model: state.queryModel, chain: hlChain, resi: activeResList } : { model: state.queryModel, resi: activeResList })
               : { model: state.queryModel };
             var surfType = (window.$3Dmol.SurfaceType && window.$3Dmol.SurfaceType.SAS)
               ? window.$3Dmol.SurfaceType.SAS
@@ -2720,7 +2732,7 @@
         if (showRibbon) {
           for (var ri = 0; ri < molScene.ribbonSegments.length; ri++) {
             var seg = molScene.ribbonSegments[ri];
-            var active = isResActive(seg.owner.res);
+            var active = isResActive(seg.owner.res, seg.owner.chain);
             var segAlpha = active ? 1.0 : 0.18;
             var segHex = active
               ? resolveResidueHex(seg.owner.chain, seg.owner.res, seg.owner.b, seg.owner.ss)
@@ -2798,8 +2810,8 @@
           for (var bi = 0; bi < molScene.bonds.length; bi++) {
             var bnd = molScene.bonds[bi];
             if (!showAllSticks && bnd.isBackbone) { continue; }
-            var actA = isResActive(bnd.a.r);
-            var actB = isResActive(bnd.b.r);
+            var actA = isResActive(bnd.a.r, bnd.a.c);
+            var actB = isResActive(bnd.b.r, bnd.b.c);
             if (!showAllSticks && state.highlightRange && !actA && !actB) { continue; }
 
             var pa = projPt(bnd.a);
@@ -2839,7 +2851,7 @@
           // Atom joint / heteroatom spheres
           for (var ai = 0; ai < molScene.atoms.length; ai++) {
             var at = molScene.atoms[ai];
-            var atActive = isResActive(at.r);
+            var atActive = isResActive(at.r, at.c);
             if (!showAllSticks) {
               if (at.n === "N" || at.n === "C" || at.n === "O" || at.n === "CA") { continue; }
               if (state.highlightRange && !atActive) { continue; }
@@ -2867,7 +2879,7 @@
         if (showSpacefill) {
           for (var si = 0; si < molScene.atoms.length; si++) {
             var sat = molScene.atoms[si];
-            var sAct = isResActive(sat.r);
+            var sAct = isResActive(sat.r, sat.c);
             var ps = projPt(sat);
             var sHex = sAct ? resolveAtomHex(sat.c, sat.r, sat.e, sat.n, sat.b, sat.ss) : mutedHex;
             drawList.push({
@@ -2906,7 +2918,7 @@
         if (showSurface) {
           for (var vi = 0; vi < molScene.surfaceAtoms.length; vi++) {
             var vat = molScene.surfaceAtoms[vi];
-            if (state.highlightRange && !isResActive(vat.r)) { continue; }
+            if (state.highlightRange && !isResActive(vat.r, vat.c)) { continue; }
             var pv = projPt(vat);
             var vHex = resolveResidueHex(vat.c, vat.r, vat.b, vat.ss);
             drawList.push({
@@ -2966,16 +2978,19 @@
         }
       }
 
-      window.highlightResidueRange = function (qStart, qEnd, targetLabel, fromProfile) {
+      window.highlightResidueRange = function (qStart, qEnd, targetLabel, fromProfile, chainId) {
         var statusEl = document.getElementById("viewer-selection-status");
-        if (!qStart || !qEnd || qEnd < qStart) {
+        var sNum = qStart == null || qStart === "" ? NaN : Number(qStart);
+        var eNum = qEnd == null || qEnd === "" ? NaN : Number(qEnd);
+        if (!isFinite(sNum) || !isFinite(eNum) || eNum < sNum) {
           state.highlightRange = null;
         } else {
           state.highlightRange = {
-            start: qStart,
-            end: qEnd,
+            start: sNum,
+            end: eNum,
             label: targetLabel || "",
-            fromProfile: !!fromProfile
+            fromProfile: !!fromProfile,
+            chain: chainId ? String(chainId) : ""
           };
         }
         statusEl.textContent = formatStatusReadout();
@@ -2983,10 +2998,9 @@
         refresh3DStyle();
         if (!state.useFallback3D && state.viewer3D && state.queryModel) {
           if (state.highlightRange) {
-            state.viewer3D.zoomTo(
-              { model: state.queryModel, resi: state.highlightRange.start + "-" + state.highlightRange.end },
-              320
-            );
+            var zoomSel = { model: state.queryModel, resi: state.highlightRange.start + "-" + state.highlightRange.end };
+            if (state.highlightRange.chain) { zoomSel.chain = state.highlightRange.chain; }
+            state.viewer3D.zoomTo(zoomSel, 320);
           } else {
             state.viewer3D.zoomTo({ model: state.queryModel }, 320);
           }
@@ -3149,12 +3163,27 @@
         out.push('<line x1="' + padL + '" y1="' + padT + '" x2="' + (W - padR) + '" y2="' + padT + '" stroke="' + grid + '" stroke-dasharray="2,3" stroke-width="1"/>');
 
         if (state.highlightRange) {
-          var firstRes = trace.length ? safeInt(trace[0].res, 1) : 1;
-          var lastRes = trace.length ? safeInt(trace[trace.length - 1].res, nPts) : nPts;
-          var spanRes = Math.max(1, lastRes - firstRes + 1);
-          var rx1 = padL + Math.max(0, Math.min(1, (state.highlightRange.start - firstRes) / spanRes)) * pW;
-          var rx2 = padL + Math.max(0, Math.min(1, (state.highlightRange.end - firstRes + 1) / spanRes)) * pW;
-          out.push('<rect x="' + rx1.toFixed(1) + '" y="2" width="' + Math.max(2, rx2 - rx1).toFixed(1) + '" height="' + (padT + pH - 2) + '" fill="rgba(225,29,72,0.14)"/>');
+          var rx1 = padL, rx2 = padL;
+          if (trace.length) {
+            var firstIdx = -1, lastIdx = -1;
+            for (var ti = 0; ti < trace.length; ti++) {
+              if (isResActive(trace[ti].res, trace[ti].chain)) {
+                if (firstIdx === -1) { firstIdx = ti; }
+                lastIdx = ti;
+              }
+            }
+            if (firstIdx !== -1) {
+              rx1 = padL + (firstIdx / Math.max(1, trace.length)) * pW;
+              rx2 = padL + ((lastIdx + 1) / Math.max(1, trace.length)) * pW;
+            }
+          } else {
+            var spanRes = Math.max(1, nPts);
+            rx1 = padL + Math.max(0, Math.min(1, (state.highlightRange.start - 1) / spanRes)) * pW;
+            rx2 = padL + Math.max(0, Math.min(1, state.highlightRange.end / spanRes)) * pW;
+          }
+          if (rx2 > rx1) {
+            out.push('<rect x="' + rx1.toFixed(1) + '" y="2" width="' + Math.max(2, rx2 - rx1).toFixed(1) + '" height="' + (padT + pH - 2) + '" fill="rgba(225,29,72,0.14)"/>');
+          }
         }
 
         if (useBFactor) {
@@ -3555,7 +3584,7 @@
         ];
         rows.forEach(function (h) {
           lines.push(
-            "| " + h.target_id.replace(/\|/g, "\\|") +
+            "| " + String(h.target_id || "").replace(/[\r\n]+/g, " ").replace(/\|/g, "\\|") +
             " | " + h.q_cov_display +
             " | " + h.prob_display +
             " | " + h.evalue_display +
@@ -3743,14 +3772,15 @@
           var resName = line.slice(17, 20).trim() || "UNK";
           var chainId = line.slice(21, 22).trim() || "A";
           var resSeq = parseInt(line.slice(22, 26).trim(), 10);
+          var insCode = line.slice(26, 27).trim();
           var x = parseFloat(line.slice(30, 38).trim());
           var y = parseFloat(line.slice(38, 46).trim());
           var z = parseFloat(line.slice(46, 54).trim());
-          if (isNaN(resSeq) || isNaN(x) || isNaN(y) || isNaN(z)) { continue; }
+          if (isNaN(resSeq) || !isFinite(x) || !isFinite(y) || !isFinite(z)) { continue; }
           var bfac = 0.0;
           if (line.length >= 66) {
             var parsedB = parseFloat(line.slice(60, 66).trim());
-            if (!isNaN(parsedB)) { bfac = parsedB; }
+            if (isFinite(parsedB)) { bfac = parsedB; }
           }
           var elem = (line.length >= 78 ? line.slice(76, 78).trim() : "").toUpperCase();
           if (!elem) {
@@ -3758,14 +3788,13 @@
             elem = stripped ? stripped.charAt(0).toUpperCase() : "C";
           }
 
-          totalAtomCount += 1;
-          if (!chainsSeen[chainId]) {
-            chainsSeen[chainId] = true;
-            chainList.push(chainId);
-          }
-
           if (elem !== "H" && elem !== "D") {
-            var rKey = chainId + ":" + resSeq;
+            totalAtomCount += 1;
+            if (!chainsSeen[chainId]) {
+              chainsSeen[chainId] = true;
+              chainList.push(chainId);
+            }
+            var rKey = chainId + ":" + resSeq + ":" + insCode;
             if (!seenRes[rKey]) {
               seenRes[rKey] = true;
               residueOrder.push(rKey);
@@ -3780,7 +3809,7 @@
               b: Math.round(bfac * 100) / 100
             };
             if (!fallbackByRes[rKey]) { fallbackByRes[rKey] = pt; }
-            if (atomName === "CA" && !caByRes[rKey]) { caByRes[rKey] = pt; }
+            if ((atomName === "CA" || atomName === "P") && !caByRes[rKey]) { caByRes[rKey] = pt; }
             else if (atomName === "O" && !oByRes[rKey]) {
               oByRes[rKey] = { ox: pt.x, oy: pt.y, oz: pt.z };
             }
@@ -3949,104 +3978,131 @@
             var isHelixLoop = headers.some(function (h) { return h.indexOf("_struct_conf.") === 0; });
             var isSheetLoop = headers.some(function (h) { return h.indexOf("_struct_sheet_range.") === 0; });
 
+            var rowTokens = [];
             while (i < nLines) {
-              var dLine = lines[i].trim();
-              if (!dLine || dLine.charAt(0) === "#") { i++; continue; }
-              if (dLine === "loop_" || dLine.charAt(0) === "_" || dLine.indexOf("data_") === 0 || dLine.charAt(0) === ";") {
-                break;
+              if (lines[i].charAt(0) === ";") {
+                var semiChunks = [lines[i].slice(1)];
+                i++;
+                while (i < nLines && lines[i].charAt(0) !== ";") {
+                  semiChunks.push(lines[i]);
+                  i++;
+                }
+                if (i < nLines) { i++; }
+                if (isAtomLoop || isHelixLoop || isSheetLoop) {
+                  rowTokens.push(semiChunks.join("\n").trim());
+                }
+              } else {
+                var dLine = lines[i].trim();
+                if (!dLine || dLine.charAt(0) === "#") { i++; continue; }
+                if (dLine === "loop_" || dLine.charAt(0) === "_" || dLine.indexOf("data_") === 0) {
+                  break;
+                }
+                if (isAtomLoop || isHelixLoop || isSheetLoop) {
+                  var lineToks = tokenizeCifLine(dLine);
+                  for (var lt = 0; lt < lineToks.length; lt++) {
+                    rowTokens.push(lineToks[lt]);
+                  }
+                }
+                i++;
               }
-              if (isAtomLoop || isHelixLoop || isSheetLoop) {
-                var toks = tokenizeCifLine(dLine);
-                if (toks.length >= headers.length) {
-                  if (isHelixLoop) {
-                    var cTypeIdx = firstCol(colMap, ["_struct_conf.conf_type_id"]);
-                    var hChIdx = firstCol(colMap, ["_struct_conf.beg_auth_asym_id", "_struct_conf.beg_label_asym_id"]);
-                    var hBegIdx = firstCol(colMap, ["_struct_conf.beg_auth_seq_id", "_struct_conf.beg_label_seq_id"]);
-                    var hEndIdx = firstCol(colMap, ["_struct_conf.end_auth_seq_id", "_struct_conf.end_label_seq_id"]);
-                    var cType = cTypeIdx !== undefined ? toks[cTypeIdx] : "HELX_P";
-                    if (cType.toUpperCase().indexOf("HELX") === 0 && hBegIdx !== undefined && hEndIdx !== undefined) {
-                      var hc = (hChIdx !== undefined && toks[hChIdx] !== "." && toks[hChIdx] !== "?") ? toks[hChIdx] : "A";
-                      var hb = parseInt(toks[hBegIdx], 10), he = parseInt(toks[hEndIdx], 10);
-                      if (!isNaN(hb) && !isNaN(he)) {
-                        for (var r1 = hb; r1 <= he; r1++) { ssMap[hc + ":" + r1] = "H"; }
+              if (!(isAtomLoop || isHelixLoop || isSheetLoop) || !headers.length) {
+                continue;
+              }
+              while (rowTokens.length >= headers.length) {
+                var toks = rowTokens.splice(0, headers.length);
+                if (isHelixLoop) {
+                  var cTypeIdx = firstCol(colMap, ["_struct_conf.conf_type_id"]);
+                  var hChIdx = firstCol(colMap, ["_struct_conf.beg_auth_asym_id", "_struct_conf.beg_label_asym_id"]);
+                  var hBegIdx = firstCol(colMap, ["_struct_conf.beg_label_seq_id", "_struct_conf.beg_auth_seq_id"]);
+                  var hEndIdx = firstCol(colMap, ["_struct_conf.end_label_seq_id", "_struct_conf.end_auth_seq_id"]);
+                  var cType = cTypeIdx !== undefined ? toks[cTypeIdx] : "HELX_P";
+                  if (cType.toUpperCase().indexOf("HELX") === 0 && hBegIdx !== undefined && hEndIdx !== undefined) {
+                    var hc = (hChIdx !== undefined && toks[hChIdx] !== "." && toks[hChIdx] !== "?") ? toks[hChIdx] : "A";
+                    var hb = parseInt(toks[hBegIdx], 10), he = parseInt(toks[hEndIdx], 10);
+                    if (!isNaN(hb) && !isNaN(he)) {
+                      for (var r1 = hb; r1 <= he; r1++) { ssMap[hc + ":" + r1] = "H"; }
+                    }
+                  }
+                } else if (isSheetLoop) {
+                  var sChIdx = firstCol(colMap, ["_struct_sheet_range.beg_auth_asym_id", "_struct_sheet_range.beg_label_asym_id"]);
+                  var sBegIdx = firstCol(colMap, ["_struct_sheet_range.beg_label_seq_id", "_struct_sheet_range.beg_auth_seq_id"]);
+                  var sEndIdx = firstCol(colMap, ["_struct_sheet_range.end_label_seq_id", "_struct_sheet_range.end_auth_seq_id"]);
+                  if (sBegIdx !== undefined && sEndIdx !== undefined) {
+                    var sc = (sChIdx !== undefined && toks[sChIdx] !== "." && toks[sChIdx] !== "?") ? toks[sChIdx] : "A";
+                    var sb = parseInt(toks[sBegIdx], 10), se = parseInt(toks[sEndIdx], 10);
+                    if (!isNaN(sb) && !isNaN(se)) {
+                      for (var r2 = sb; r2 <= se; r2++) {
+                        if (!ssMap[sc + ":" + r2]) { ssMap[sc + ":" + r2] = "E"; }
                       }
                     }
-                  } else if (isSheetLoop) {
-                    var sChIdx = firstCol(colMap, ["_struct_sheet_range.beg_auth_asym_id", "_struct_sheet_range.beg_label_asym_id"]);
-                    var sBegIdx = firstCol(colMap, ["_struct_sheet_range.beg_auth_seq_id", "_struct_sheet_range.beg_label_seq_id"]);
-                    var sEndIdx = firstCol(colMap, ["_struct_sheet_range.end_auth_seq_id", "_struct_sheet_range.end_label_seq_id"]);
-                    if (sBegIdx !== undefined && sEndIdx !== undefined) {
-                      var sc = (sChIdx !== undefined && toks[sChIdx] !== "." && toks[sChIdx] !== "?") ? toks[sChIdx] : "A";
-                      var sb = parseInt(toks[sBegIdx], 10), se = parseInt(toks[sEndIdx], 10);
-                      if (!isNaN(sb) && !isNaN(se)) {
-                        for (var r2 = sb; r2 <= se; r2++) {
-                          if (!ssMap[sc + ":" + r2]) { ssMap[sc + ":" + r2] = "E"; }
-                        }
-                      }
-                    }
-                  } else if (isAtomLoop) {
-                    var grpIdx = firstCol(colMap, ["_atom_site.group_PDB"]);
-                    var atmIdx = firstCol(colMap, ["_atom_site.label_atom_id", "_atom_site.auth_atom_id"]);
-                    var rsnIdx = firstCol(colMap, ["_atom_site.label_comp_id", "_atom_site.auth_comp_id"]);
-                    var chnIdx = firstCol(colMap, ["_atom_site.auth_asym_id", "_atom_site.label_asym_id"]);
-                    var seqIdx = firstCol(colMap, ["_atom_site.auth_seq_id", "_atom_site.label_seq_id"]);
-                    var xIdx = firstCol(colMap, ["_atom_site.Cartn_x"]);
-                    var yIdx = firstCol(colMap, ["_atom_site.Cartn_y"]);
-                    var zIdx = firstCol(colMap, ["_atom_site.Cartn_z"]);
-                    var bIdx = firstCol(colMap, ["_atom_site.B_iso_or_equiv"]);
-                    var altIdx = firstCol(colMap, ["_atom_site.label_alt_id"]);
-                    var modIdx = firstCol(colMap, ["_atom_site.pdbx_PDB_model_num"]);
-                    var elmIdx = firstCol(colMap, ["_atom_site.type_symbol"]);
+                  }
+                } else if (isAtomLoop) {
+                  var grpIdx = firstCol(colMap, ["_atom_site.group_PDB"]);
+                  var atmIdx = firstCol(colMap, ["_atom_site.label_atom_id", "_atom_site.auth_atom_id"]);
+                  var rsnIdx = firstCol(colMap, ["_atom_site.label_comp_id", "_atom_site.auth_comp_id"]);
+                  var chnIdx = firstCol(colMap, ["_atom_site.auth_asym_id", "_atom_site.label_asym_id"]);
+                  var lblSeqIdx = firstCol(colMap, ["_atom_site.label_seq_id"]);
+                  var authSeqIdx = firstCol(colMap, ["_atom_site.auth_seq_id"]);
+                  var xIdx = firstCol(colMap, ["_atom_site.Cartn_x"]);
+                  var yIdx = firstCol(colMap, ["_atom_site.Cartn_y"]);
+                  var zIdx = firstCol(colMap, ["_atom_site.Cartn_z"]);
+                  var bIdx = firstCol(colMap, ["_atom_site.B_iso_or_equiv"]);
+                  var altIdx = firstCol(colMap, ["_atom_site.label_alt_id"]);
+                  var modIdx = firstCol(colMap, ["_atom_site.pdbx_PDB_model_num"]);
+                  var elmIdx = firstCol(colMap, ["_atom_site.type_symbol"]);
 
-                    var groupVal = grpIdx !== undefined ? toks[grpIdx] : "ATOM";
-                    var modelVal = modIdx !== undefined ? toks[modIdx] : "1";
-                    if (firstModelNum === null) { firstModelNum = modelVal; }
-                    if (modelVal === firstModelNum) {
-                      var chId = (chnIdx !== undefined && toks[chnIdx] !== "." && toks[chnIdx] !== "?") ? toks[chnIdx] : "A";
-                      var rsName = rsnIdx !== undefined ? toks[rsnIdx].toUpperCase() : "UNK";
-                      var rsSeq = seqIdx !== undefined ? parseInt(toks[seqIdx], 10) : NaN;
-                      if (groupVal === "HETATM" && !WATER_RESN[rsName] && !isNaN(rsSeq)) {
-                        var lk = chId + ":" + rsSeq + ":" + rsName;
-                        if (!ligandsByKey[lk]) {
-                          ligandsByKey[lk] = { resn: rsName, chain: chId, res: rsSeq, atoms: 0 };
-                          ligandList.push(ligandsByKey[lk]);
-                        }
-                        ligandsByKey[lk].atoms += 1;
-                      } else if (groupVal === "ATOM" && xIdx !== undefined && yIdx !== undefined && zIdx !== undefined && !isNaN(rsSeq)) {
-                        var altVal = altIdx !== undefined ? toks[altIdx] : ".";
-                        if (altVal === "." || altVal === "?" || altVal === "A" || altVal === "1") {
-                          var cx = parseFloat(toks[xIdx]), cy = parseFloat(toks[yIdx]), cz = parseFloat(toks[zIdx]);
-                          var cb = (bIdx !== undefined && !isNaN(parseFloat(toks[bIdx]))) ? parseFloat(toks[bIdx]) : 0.0;
-                          if (!isNaN(cx) && !isNaN(cy) && !isNaN(cz)) {
+                  var groupVal = grpIdx !== undefined ? toks[grpIdx].toUpperCase() : "ATOM";
+                  var modelVal = modIdx !== undefined ? toks[modIdx] : "1";
+                  if (firstModelNum === null) { firstModelNum = modelVal; }
+                  if (modelVal === firstModelNum) {
+                    var chId = (chnIdx !== undefined && toks[chnIdx] !== "." && toks[chnIdx] !== "?") ? toks[chnIdx] : "A";
+                    var rsName = (rsnIdx !== undefined && toks[rsnIdx] !== "." && toks[rsnIdx] !== "?") ? toks[rsnIdx].toUpperCase() : "UNK";
+                    var rawSeqTok = (lblSeqIdx !== undefined && toks[lblSeqIdx] !== "." && toks[lblSeqIdx] !== "?")
+                      ? toks[lblSeqIdx]
+                      : (authSeqIdx !== undefined ? toks[authSeqIdx] : "");
+                    var rsSeq = parseInt(rawSeqTok, 10);
+                    if (groupVal === "HETATM" && !WATER_RESN[rsName] && !isNaN(rsSeq)) {
+                      var lk = chId + ":" + rsSeq + ":" + rsName;
+                      if (!ligandsByKey[lk]) {
+                        ligandsByKey[lk] = { resn: rsName, chain: chId, res: rsSeq, atoms: 0 };
+                        ligandList.push(ligandsByKey[lk]);
+                      }
+                      ligandsByKey[lk].atoms += 1;
+                    } else if (groupVal === "ATOM" && xIdx !== undefined && yIdx !== undefined && zIdx !== undefined && !isNaN(rsSeq)) {
+                      var altVal = altIdx !== undefined ? toks[altIdx] : ".";
+                      if (altVal === "." || altVal === "?" || altVal === "A" || altVal === "1") {
+                        var cx = parseFloat(toks[xIdx]), cy = parseFloat(toks[yIdx]), cz = parseFloat(toks[zIdx]);
+                        var parsedCb = bIdx !== undefined ? parseFloat(toks[bIdx]) : 0.0;
+                        var cb = isFinite(parsedCb) ? parsedCb : 0.0;
+                        if (isFinite(cx) && isFinite(cy) && isFinite(cz)) {
+                          var atName = (atmIdx !== undefined && toks[atmIdx] !== "." && toks[atmIdx] !== "?") ? toks[atmIdx] : "CA";
+                          var elSym = elmIdx !== undefined ? toks[elmIdx].toUpperCase() : "";
+                          if (!elSym || elSym === "." || elSym === "?") {
+                            var st = atName.replace(/^[0-9]+/, "");
+                            elSym = st ? st.charAt(0).toUpperCase() : "C";
+                          }
+                          if (elSym !== "H" && elSym !== "D") {
                             totalAtomCount += 1;
                             if (!chainsSeen[chId]) { chainsSeen[chId] = true; chainList.push(chId); }
-                            var atName = atmIdx !== undefined ? toks[atmIdx] : "CA";
-                            var elSym = elmIdx !== undefined ? toks[elmIdx].toUpperCase() : "";
-                            if (!elSym || elSym === "." || elSym === "?") {
-                              var st = atName.replace(/^[0-9]+/, "");
-                              elSym = st ? st.charAt(0).toUpperCase() : "C";
+                            var rk2 = chId + ":" + rsSeq;
+                            if (!seenRes[rk2]) { seenRes[rk2] = true; residueOrder.push(rk2); }
+                            var cpt = {
+                              res: rsSeq, chain: chId, resn: rsName,
+                              x: Math.round(cx * 1000) / 1000,
+                              y: Math.round(cy * 1000) / 1000,
+                              z: Math.round(cz * 1000) / 1000,
+                              b: Math.round(cb * 100) / 100
+                            };
+                            if (!fallbackByRes[rk2]) { fallbackByRes[rk2] = cpt; }
+                            if ((atName === "CA" || atName === "P") && !caByRes[rk2]) { caByRes[rk2] = cpt; }
+                            else if (atName === "O" && !oByRes[rk2]) {
+                              oByRes[rk2] = { ox: cpt.x, oy: cpt.y, oz: cpt.z };
                             }
-                            if (elSym !== "H" && elSym !== "D") {
-                              var rk2 = chId + ":" + rsSeq;
-                              if (!seenRes[rk2]) { seenRes[rk2] = true; residueOrder.push(rk2); }
-                              var cpt = {
-                                res: rsSeq, chain: chId, resn: rsName,
-                                x: Math.round(cx * 1000) / 1000,
-                                y: Math.round(cy * 1000) / 1000,
-                                z: Math.round(cz * 1000) / 1000,
-                                b: Math.round(cb * 100) / 100
-                              };
-                              if (!fallbackByRes[rk2]) { fallbackByRes[rk2] = cpt; }
-                              if (atName === "CA" && !caByRes[rk2]) { caByRes[rk2] = cpt; }
-                              else if (atName === "O" && !oByRes[rk2]) {
-                                oByRes[rk2] = { ox: cpt.x, oy: cpt.y, oz: cpt.z };
-                              }
-                              if (heavyAtoms.length < CLIENT_MAX_HEAVY_ATOMS) {
-                                heavyAtoms.push({
-                                  n: atName, rn: rsName, c: chId, r: rsSeq,
-                                  x: cpt.x, y: cpt.y, z: cpt.z, b: cpt.b, e: elSym
-                                });
-                              }
+                            if (heavyAtoms.length < CLIENT_MAX_HEAVY_ATOMS) {
+                              heavyAtoms.push({
+                                n: atName, rn: rsName, c: chId, r: rsSeq,
+                                x: cpt.x, y: cpt.y, z: cpt.z, b: cpt.b, e: elSym
+                              });
                             }
                           }
                         }
@@ -4055,7 +4111,6 @@
                   }
                 }
               }
-              i++;
             }
             continue;
           }
@@ -4123,7 +4178,7 @@
 
       function parseStructureClientSide(filename, rawText) {
         var cleanName = String(filename || "structure.pdb").split(/[\\/]/).pop() || "structure.pdb";
-        var text = String(rawText || "");
+        var text = String(rawText || "").replace(/^\uFEFF/, "");
         if (!text.trim()) {
           throw new Error("Empty coordinate file: " + cleanName);
         }
@@ -4343,14 +4398,15 @@
         var hr = state.highlightRange;
         Array.prototype.forEach.call(box.querySelectorAll(".seq-res-char"), function (el) {
           var r = parseInt(el.getAttribute("data-res"), 10);
-          var active = !!(hr && r >= hr.start && r <= hr.end);
+          var c = el.getAttribute("data-chain") || "";
+          var active = !!(hr && isResActive(r, c));
           el.classList.toggle("active", active);
         });
       }
 
       var _baseHighlightResidueRange = window.highlightResidueRange;
-      window.highlightResidueRange = function (qStart, qEnd, targetLabel, fromProfile) {
-        _baseHighlightResidueRange(qStart, qEnd, targetLabel, fromProfile);
+      window.highlightResidueRange = function (qStart, qEnd, targetLabel, fromProfile, chainId) {
+        _baseHighlightResidueRange(qStart, qEnd, targetLabel, fromProfile, chainId);
         updateSeqHighlightSelection();
       };
 
@@ -4400,7 +4456,7 @@
             var s = safeInt(tr.getAttribute("data-start"), 0);
             var e = safeInt(tr.getAttribute("data-end"), 0);
             var ch = tr.getAttribute("data-chain");
-            window.highlightResidueRange(s, e, "Chain " + ch);
+            window.highlightResidueRange(s, e, "Chain " + ch, false, ch);
           });
         });
 
@@ -4409,7 +4465,7 @@
           var col = seg.ss === "H" ? "#0D9488" : (seg.ss === "E" ? "#4F46E5" : "#D97706");
           var seqPreview = seg.seq.length > 18 ? (seg.seq.slice(0, 17) + "...") : seg.seq;
           return (
-            '<tr data-start="' + safeInt(seg.start, 0) + '" data-end="' + safeInt(seg.end, 0) + '" data-lbl="' + esc(seg.id + " " + seg.label) + '" tabindex="0">' +
+            '<tr data-start="' + safeInt(seg.start, 0) + '" data-end="' + safeInt(seg.end, 0) + '" data-chain="' + esc(seg.chain) + '" data-lbl="' + esc(seg.id + " " + seg.label) + '" tabindex="0">' +
               '<td><span class="regime-indicator"><span class="regime-dot" style="background:' + col + ';" aria-hidden="true"></span>' + esc(seg.id) + '</span></td>' +
               '<td>' + esc(seg.label) + '</td>' +
               '<td>' + esc(seg.chain) + '</td>' +
@@ -4425,8 +4481,9 @@
           bindActivate(tr, function () {
             var s = safeInt(tr.getAttribute("data-start"), 0);
             var e = safeInt(tr.getAttribute("data-end"), 0);
+            var ch = tr.getAttribute("data-chain");
             var lbl = tr.getAttribute("data-lbl");
-            window.highlightResidueRange(s, e, lbl);
+            window.highlightResidueRange(s, e, lbl, false, ch);
           });
         });
 
@@ -4458,7 +4515,7 @@
             var resNum = safeInt(sp.getAttribute("data-res"), 0);
             var ch = sp.getAttribute("data-chain");
             var rn = sp.getAttribute("data-resn");
-            window.highlightResidueRange(resNum, resNum, ch + ":" + rn + resNum);
+            window.highlightResidueRange(resNum, resNum, ch + ":" + rn + resNum, false, ch);
           });
           sp.addEventListener("mousemove", function (evt) {
             var ssCode = sp.getAttribute("data-ss");
@@ -4516,16 +4573,50 @@
         return Number(ev.toPrecision(4)).toString();
       }
 
-      function inferTargetUrlClient(accession, dbName) {
-        var acc = String(accession || "").trim();
-        var db = String(dbName || "").toLowerCase();
-        var af = /(AF-[A-Za-z0-9]+-F\d+)/.exec(acc);
-        if (af) {
-          return { url: "https://alphafold.ebi.ac.uk/files/" + af[1] + "-model_v4.cif", fmt: "cif" };
+      function classifyHomologyRegime(prob, seqPct, qCov) {
+        if (prob < 0.50) { return "Low Confidence"; }
+        if (qCov < 50.0 || prob < 0.80) { return "Local / Partial Motif Match"; }
+        if (seqPct >= 30.0) { return "High-Identity Homolog"; }
+        return "Remote Structural Homolog (Twilight Zone)";
+      }
+
+      function extractEvalueClient(h) {
+        var keys = ["eval", "eValue", "evalue"];
+        for (var i = 0; i < keys.length; i++) {
+          var raw = h[keys[i]];
+          if (raw != null && typeof raw !== "boolean") {
+            if (typeof raw === "string" && !raw.trim()) { continue; }
+            var v = Number(raw);
+            if (isNaN(v)) {
+              if (typeof raw === "number" || (typeof raw === "string" && raw.trim().toLowerCase() === "nan")) {
+                return 1000;
+              }
+              continue;
+            }
+            if (!isFinite(v) || v < 0) { return 1000; }
+            return v;
+          }
         }
-        if (db.indexOf("pdb") === 0 && /^[0-9][A-Za-z0-9]{3}(?:_[A-Za-z0-9]+)?$/.test(acc)) {
-          var code = acc.slice(0, 4).toUpperCase();
-          return { url: "https://files.rcsb.org/download/" + code + ".cif", fmt: "cif" };
+        return 1000;
+      }
+
+      function inferTargetUrlClient(accession, dbName, targetId) {
+        var acc = String(accession || "").trim();
+        var db = String(dbName || "").trim().toLowerCase();
+        var afRe = /^(?:AF-)?([OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2})(?:-(F\d+))?/i;
+        var af = afRe.exec(acc);
+        if (af && (acc.toUpperCase().indexOf("AF-") === 0 || db.indexOf("afdb") === 0)) {
+          var uni = af[1].toUpperCase();
+          var frag = (af[2] || "F1").toUpperCase();
+          return { url: "https://alphafold.ebi.ac.uk/files/AF-" + uni + "-" + frag + "-model_v4.cif", fmt: "cif" };
+        }
+        var cath = /cath\|[^|]+\|([0-9][A-Za-z0-9]{3})/i.exec(String(targetId || acc));
+        if (cath) {
+          return { url: "https://files.rcsb.org/download/" + cath[1].toUpperCase() + ".cif", fmt: "cif" };
+        }
+        var pdb = /^([0-9][A-Za-z0-9]{3})(?:[_\-:.][A-Za-z0-9]+)?$/.exec(acc);
+        if (pdb && (db === "pdb100" || db === "cath50" || db === "")) {
+          return { url: "https://files.rcsb.org/download/" + pdb[1].toUpperCase() + ".cif", fmt: "cif" };
         }
         return { url: null, fmt: null };
       }
@@ -4551,13 +4642,9 @@
           var rawTarget = String(obj.target_id || acc);
           var desc = String(obj.description || acc);
           var org = String(obj.organism || "");
-          var regime = ALLOWED_REGIMES[obj.homology_regime]
+          var regime = Object.prototype.hasOwnProperty.call(ALLOWED_REGIMES, obj.homology_regime)
             ? obj.homology_regime
-            : (prob < 0.50
-              ? "Low Confidence"
-              : (prob >= 0.80
-                ? (seqPct >= 30.0 ? "High-Identity Homolog" : "Remote Structural Homolog (Twilight Zone)")
-                : "Local / Partial Motif Match"));
+            : classifyHomologyRegime(prob, seqPct, qCov);
 
           if (qStart >= 1 && qEnd >= qStart) {
             for (var rPos = qStart; rPos <= Math.min(qLen, qEnd); rPos++) {
@@ -4572,6 +4659,7 @@
             ? obj.target_structure_url
             : null;
           var safeFmt = safeUrl ? (obj.target_structure_format === "pdb" ? "pdb" : "cif") : null;
+          var fallbackNegLog = -Math.log(Math.max(ev, 1e-300)) / Math.LN10;
 
           return {
             rank: idx + 1,
@@ -4584,7 +4672,7 @@
             prob_display: prob.toFixed(3),
             evalue: ev,
             evalue_display: formatEvalueClient(ev),
-            neg_log10_evalue: Math.round(Math.max(0, Math.min(300, safeNum(obj.neg_log10_evalue, ev <= 1e-50 ? 50 : -Math.log(Math.max(ev, 1e-300)) / Math.LN10))) * 1000) / 1000,
+            neg_log10_evalue: Math.round(safeNum(obj.neg_log10_evalue, fallbackNegLog) * 1000) / 1000,
             score: safeNum(obj.score, 0),
             seq_identity_pct: Math.round(seqPct * 100) / 100,
             seq_identity_display: seqPct.toFixed(1) + "%",
@@ -4619,7 +4707,10 @@
         });
 
         var highConf = hits.filter(function (h) { return h.prob >= 0.90; }).length;
-        var twilight = hits.filter(function (h) { return h.prob >= 0.80 && h.seq_identity_pct < 30.0; }).length;
+        var twilight = hits.filter(function (h) { return h.homology_regime === "Remote Structural Homolog (Twilight Zone)"; }).length;
+        var searchedDbs = Array.isArray(rawObj.summary_kpis && rawObj.summary_kpis.databases_searched)
+          ? rawObj.summary_kpis.databases_searched.map(String).filter(Boolean)
+          : dbBreakdown.map(function (d) { return d.database; });
         return {
           hits: hits,
           coverage_profile: covProf,
@@ -4627,10 +4718,10 @@
           functional_clusters: funcClusters,
           summary_kpis: {
             total_hits: hits.length,
-            databases_searched: dbBreakdown.map(function (d) { return d.database; }),
+            databases_searched: searchedDbs,
             high_confidence_hits: highConf,
             twilight_zone_hits: twilight,
-            best_hit_accession: hits.length ? hits[0].accession : "N/A",
+            best_hit_accession: hits.length ? hits[0].accession : "None",
             best_hit_prob: hits.length ? hits[0].prob : 0,
             best_hit_evalue: hits.length ? hits[0].evalue_display : "N/A",
             query_len: qLen
@@ -4647,12 +4738,20 @@
         }
         var rawResults = (rawObj && Array.isArray(rawObj.results)) ? rawObj.results : [];
         var flat = [];
+        var searchedDbs = [];
+        var searchedDbSet = {};
         rawResults.forEach(function (grp) {
           if (!grp || typeof grp !== "object") { return; }
-          var db = String(grp.db || "unknown");
+          var db = String(grp.db || "unknown").trim() || "unknown";
+          if (grp.db && !searchedDbSet[db]) {
+            searchedDbSet[db] = true;
+            searchedDbs.push(db);
+          }
           var alns = grp.alignments;
-          if (!Array.isArray(alns)) { return; }
-          alns.forEach(function (entry) {
+          var iterable = Array.isArray(alns)
+            ? alns
+            : (alns && typeof alns === "object" ? Object.keys(alns).map(function (k) { return alns[k]; }) : []);
+          iterable.forEach(function (entry) {
             if (Array.isArray(entry)) {
               entry.forEach(function (sub) {
                 if (sub && typeof sub === "object") { flat.push({ db: db, hit: sub }); }
@@ -4663,30 +4762,31 @@
           });
         });
 
+        flat.forEach(function (item, idx) {
+          item._idx = idx;
+          item._ev = extractEvalueClient(item.hit);
+        });
         flat.sort(function (a, b) {
-          var pa = parseFloat(a.hit.prob || 0) || 0;
-          var pb = parseFloat(b.hit.prob || 0) || 0;
-          if (pb !== pa) { return pb - pa; }
-          var ea = parseFloat(a.hit.eval != null ? a.hit.eval : (a.hit.evalue != null ? a.hit.evalue : 1000));
-          var eb = parseFloat(b.hit.eval != null ? b.hit.eval : (b.hit.evalue != null ? b.hit.evalue : 1000));
-          return ea - eb;
+          if (a._ev !== b._ev) { return a._ev - b._ev; }
+          return a._idx - b._idx;
         });
 
+        var capped = flat.slice(0, 300);
         var inferredQLen = queryLenFallback || 0;
-        flat.forEach(function (item) {
+        capped.forEach(function (item) {
           var ql = parseInt(item.hit.qLen || item.hit.qlen || 0, 10) || 0;
           if (ql > inferredQLen) { inferredQLen = ql; }
         });
-        var qLen = Math.max(1, queryLenFallback || inferredQLen || 1);
+        var qLen = Math.max(1, inferredQLen);
         var covProf = [];
         for (var ci = 0; ci < qLen; ci++) { covProf.push(0); }
 
         var dbStats = {};
         var kwStats = {};
-        var hits = flat.slice(0, 300).map(function (item, idx) {
+        var hits = capped.map(function (item, idx) {
           var h = item.hit;
-          var db = item.db;
-          var rawTarget = String(h.target || "unknown").trim();
+          var db = String(h.db || item.db || "unknown").trim() || "unknown";
+          var rawTarget = String(h.target || h.tId || "unknown").trim();
           var spIdx = rawTarget.search(/\s/);
           var rawAcc = spIdx === -1 ? rawTarget : rawTarget.slice(0, spIdx);
           var restDesc = spIdx === -1 ? "" : rawTarget.slice(spIdx + 1).trim();
@@ -4696,24 +4796,47 @@
           if (osMatch) {
             org = osMatch[1].trim();
             restDesc = restDesc.replace(/\b(?:OS|OX|GN|PE|SV)=[^\s]+(?:\s+(?![A-Z]{2}=)[^\s]+)*/g, "").trim();
+          } else {
+            var brMatch = /\[([^\]]+)\]\s*$/.exec(restDesc);
+            if (brMatch) {
+              org = brMatch[1].trim();
+              restDesc = restDesc.replace(/\[([^\]]+)\]\s*$/, "").trim();
+            }
           }
           var desc = restDesc || acc;
 
-          var prob = Math.max(0, Math.min(1, parseFloat(h.prob || 0) || 0));
-          var evRaw = h.eval != null ? h.eval : (h.eValue != null ? h.eValue : h.evalue);
-          var ev = (evRaw != null && !isNaN(parseFloat(evRaw)) && parseFloat(evRaw) >= 0) ? parseFloat(evRaw) : 1000;
-          var negLog = ev <= 1e-50 ? 50.0 : Math.min(50.0, Math.max(0.0, -Math.log(ev) / Math.LN10));
+          var probRaw = Number(h.prob != null ? h.prob : 0);
+          var prob = isFinite(probRaw) ? Math.max(0, Math.min(1, probRaw)) : 0;
+          var ev = item._ev;
+          var negLog = -Math.log(Math.max(ev, 1e-300)) / Math.LN10;
 
           var rawSeq = h.seqId != null ? h.seqId : (h.seqIdentity != null ? h.seqIdentity : (h.fident != null ? h.fident : h.pident));
-          var seqVal = (rawSeq != null && !isNaN(parseFloat(rawSeq))) ? parseFloat(rawSeq) : 0;
-          var seqPct = seqVal <= 1.0 ? (seqVal * 100.0) : Math.min(100.0, seqVal);
+          var seqNum = (rawSeq != null && typeof rawSeq !== "boolean" && !(typeof rawSeq === "string" && !rawSeq.trim()))
+            ? Number(rawSeq)
+            : NaN;
+          var seqPct = 0;
+          if (isFinite(seqNum) && seqNum >= 0) {
+            if (seqNum <= 1.0) {
+              var mism = h.missmatches != null ? h.missmatches : h.mismatches;
+              var aLenRaw = h.alnLength != null ? h.alnLength : (h.alnLen != null ? h.alnLen : h.alnlen);
+              if (seqNum === 1.0 && mism != null && aLenRaw && parseInt(mism, 10) > 0 && parseInt(aLenRaw, 10) > 10) {
+                seqPct = 1.0;
+              } else {
+                seqPct = seqNum * 100.0;
+              }
+            } else {
+              seqPct = Math.min(100.0, seqNum);
+            }
+          }
+          seqPct = Math.round(seqPct * 100) / 100;
 
-          var qStart = parseInt(h.qStartPos || 0, 10) || 0;
-          var qEnd = parseInt(h.qEndPos || 0, 10) || 0;
-          var hQLen = parseInt(h.qLen || qLen, 10) || qLen;
-          var qCov = (hQLen > 0 && qEnd >= qStart && qStart > 0)
+          var qStart = Math.max(0, parseInt(h.qStartPos || 0, 10) || 0);
+          var qEnd = Math.max(0, parseInt(h.qEndPos || 0, 10) || 0);
+          var hQLen = Math.max(0, parseInt(h.qLen != null ? h.qLen : (h.qlen != null ? h.qlen : 0), 10) || 0);
+          var qCovRaw = (hQLen > 0 && qEnd > qStart)
             ? Math.min(100.0, ((qEnd - qStart + 1) / hQLen) * 100.0)
             : 0.0;
+          var qCov = Math.round(qCovRaw * 100) / 100;
 
           if (qStart >= 1 && qEnd >= qStart) {
             for (var rPos = qStart; rPos <= Math.min(qLen, qEnd); rPos++) {
@@ -4721,17 +4844,16 @@
             }
           }
 
-          var regime = prob < 0.50
-            ? "Low Confidence"
-            : (prob >= 0.80
-              ? (seqPct >= 30.0 ? "High-Identity Homolog" : "Remote Structural Homolog (Twilight Zone)")
-              : "Local / Partial Motif Match");
-
-          var urlInfo = inferTargetUrlClient(acc, db);
+          var regime = classifyHomologyRegime(prob, seqPct, qCov);
+          var urlInfo = inferTargetUrlClient(acc, db, rawTarget);
 
           if (!dbStats[db]) { dbStats[db] = { database: db, count: 0, sumProb: 0 }; }
           dbStats[db].count += 1;
           dbStats[db].sumProb += prob;
+          if (!searchedDbSet[db]) {
+            searchedDbSet[db] = true;
+            searchedDbs.push(db);
+          }
 
           var words = desc.toLowerCase().match(/[a-z][a-z0-9-]{2,}/g) || [];
           var chosenKw = "Other / Divergent Annotations";
@@ -4745,6 +4867,10 @@
           kwStats[chosenKw].count += 1;
           kwStats[chosenKw].sumProb += prob;
 
+          var rawScore = h.score != null ? h.score : (h.bits != null ? h.bits : 0);
+          var scoreNum = Number(rawScore);
+          var scoreVal = isFinite(scoreNum) ? Math.round(scoreNum * 100) / 100 : 0;
+
           return {
             rank: idx + 1,
             database: db,
@@ -4753,22 +4879,22 @@
             description: desc,
             organism: org,
             prob: Math.round(prob * 10000) / 10000,
-            prob_display: prob.toFixed(2),
+            prob_display: prob.toFixed(3),
             evalue: ev,
             evalue_display: formatEvalueClient(ev),
             neg_log10_evalue: Math.round(negLog * 1000) / 1000,
-            score: parseFloat(h.score || 0) || 0,
-            seq_identity_pct: Math.round(seqPct * 100) / 100,
+            score: scoreVal,
+            seq_identity_pct: seqPct,
             seq_identity_display: seqPct.toFixed(1) + "%",
-            aln_len: parseInt(h.alnLength || h.alnLen || 0, 10) || 0,
+            aln_len: Math.max(0, parseInt(h.alnLength || h.alnLen || h.alnlen || 0, 10) || 0),
             q_start: qStart,
             q_end: qEnd,
             q_len: hQLen,
-            t_start: parseInt(h.dbStartPos || h.tStartPos || 0, 10) || 0,
-            t_end: parseInt(h.dbEndPos || h.tEndPos || 0, 10) || 0,
-            t_len: parseInt(h.dbLen || h.tLen || 0, 10) || 0,
-            q_cov_pct: Math.round(qCov * 100) / 100,
-            q_cov_display: qCov > 0 ? (qCov.toFixed(1) + "%") : "N/A",
+            t_start: Math.max(0, parseInt(h.dbStartPos || h.tStartPos || 0, 10) || 0),
+            t_end: Math.max(0, parseInt(h.dbEndPos || h.tEndPos || 0, 10) || 0),
+            t_len: Math.max(0, parseInt(h.dbLen || h.tLen || 0, 10) || 0),
+            q_cov_pct: qCov,
+            q_cov_display: (hQLen > 0 && qEnd > qStart) ? (qCovRaw.toFixed(1) + "%") : "N/A",
             homology_regime: regime,
             target_structure_url: urlInfo.url,
             target_structure_format: urlInfo.fmt
@@ -4777,16 +4903,20 @@
 
         var dbBreakdown = Object.keys(dbStats).map(function (k) {
           var d = dbStats[k];
-          return { database: d.database, count: d.count, mean_prob: d.count ? (d.sumProb / d.count) : 0 };
-        }).sort(function (a, b) { return b.count - a.count; });
+          return { database: d.database, count: d.count, mean_prob: d.count ? Math.round((d.sumProb / d.count) * 1000) / 1000 : 0 };
+        }).sort(function (a, b) {
+          if (b.count !== a.count) { return b.count - a.count; }
+          if (b.mean_prob !== a.mean_prob) { return b.mean_prob - a.mean_prob; }
+          return a.database < b.database ? -1 : (a.database > b.database ? 1 : 0);
+        });
 
         var funcClusters = Object.keys(kwStats).map(function (k) {
           var c = kwStats[k];
-          return { label: c.label, count: c.count, mean_prob: c.count ? (c.sumProb / c.count) : 0 };
+          return { label: c.label, count: c.count, mean_prob: c.count ? Math.round((c.sumProb / c.count) * 1000) / 1000 : 0 };
         }).sort(function (a, b) { return b.count - a.count; });
 
         var highConf = hits.filter(function (h) { return h.prob >= 0.90; }).length;
-        var twilight = hits.filter(function (h) { return h.prob >= 0.80 && h.seq_identity_pct < 30.0; }).length;
+        var twilight = hits.filter(function (h) { return h.homology_regime === "Remote Structural Homolog (Twilight Zone)"; }).length;
 
         return {
           hits: hits,
@@ -4795,10 +4925,10 @@
           functional_clusters: funcClusters,
           summary_kpis: {
             total_hits: hits.length,
-            databases_searched: dbBreakdown.map(function (d) { return d.database; }),
+            databases_searched: searchedDbs,
             high_confidence_hits: highConf,
             twilight_zone_hits: twilight,
-            best_hit_accession: hits.length ? hits[0].accession : "N/A",
+            best_hit_accession: hits.length ? hits[0].accession : "None",
             best_hit_prob: hits.length ? hits[0].prob : 0,
             best_hit_evalue: hits.length ? hits[0].evalue_display : "N/A",
             query_len: qLen
@@ -4948,11 +5078,28 @@
           form.append("database[]", db);
         });
 
+        function fetchWithTimeout(url, opts, timeoutMs) {
+          if (typeof AbortController === "undefined") {
+            return fetch(url, opts);
+          }
+          var ctrl = new AbortController();
+          var timer = setTimeout(function () { ctrl.abort(); }, timeoutMs);
+          var reqOpts = Object.assign({}, opts || {}, { signal: ctrl.signal });
+          return fetch(url, reqOpts).then(
+            function (resp) { clearTimeout(timer); return resp; },
+            function (err) { clearTimeout(timer); throw err; }
+          );
+        }
+
+        function isValidTicketId(id) {
+          return typeof id === "string" && /^[A-Za-z0-9._-]{1,128}$/.test(id) && id !== "." && id !== ".." && id.indexOf("..") === -1;
+        }
+
         function pollTicket(ticketId, attempt) {
           if (attempt > 40) {
             throw new Error("Foldseek ticket polling timed out");
           }
-          return fetch("https://search.foldseek.com/api/ticket/" + encodeURIComponent(ticketId))
+          return fetchWithTimeout("https://search.foldseek.com/api/ticket/" + encodeURIComponent(ticketId), {}, 20000)
             .then(function (r) {
               if (!r.ok) { throw new Error("Ticket HTTP " + r.status); }
               return r.json();
@@ -4960,7 +5107,7 @@
             .then(function (st) {
               var status = String(st.status || "").toUpperCase();
               if (status === "COMPLETE") {
-                return fetch("https://search.foldseek.com/api/result/" + encodeURIComponent(ticketId) + "/0")
+                return fetchWithTimeout("https://search.foldseek.com/api/result/" + encodeURIComponent(ticketId) + "/0", {}, 120000)
                   .then(function (rr) {
                     if (!rr.ok) { throw new Error("Result HTTP " + rr.status); }
                     return rr.text();
@@ -4978,16 +5125,17 @@
             });
         }
 
-        fetch("https://search.foldseek.com/api/ticket", { method: "POST", body: form })
+        fetchWithTimeout("https://search.foldseek.com/api/ticket", { method: "POST", body: form }, 30000)
           .then(function (r) {
             if (!r.ok) { throw new Error("HTTP " + r.status); }
             return r.json();
           })
           .then(function (ticket) {
-            if (!ticket || !ticket.id) {
-              throw new Error("No ticket ID returned by Foldseek API");
+            var ticketId = String((ticket && ticket.id) || "").trim();
+            if (!isValidTicketId(ticketId)) {
+              throw new Error("Invalid ticket ID returned by Foldseek API");
             }
-            return pollTicket(ticket.id, 1);
+            return pollTicket(ticketId, 1);
           })
           .then(function (resultJsonText) {
             window.loadHitsJsonFromText("search.foldseek.com", resultJsonText);
@@ -5035,12 +5183,40 @@
         if (!incoming || typeof incoming !== "object" || Array.isArray(incoming)) {
           return false;
         }
-        var qStruct = (incoming.query_structure && typeof incoming.query_structure === "object")
-          ? incoming.query_structure
-          : DASHBOARD_DATA.query_structure;
+        var qStruct = DASHBOARD_DATA.query_structure;
+        if (incoming.query_structure !== undefined && incoming.query_structure !== null) {
+          var qs = incoming.query_structure;
+          if (
+            typeof qs !== "object" ||
+            Array.isArray(qs) ||
+            !Array.isArray(qs.chains) ||
+            !Array.isArray(qs.ca_trace) ||
+            typeof qs.mean_bfactor !== "number" ||
+            !isFinite(qs.mean_bfactor) ||
+            safeInt(qs.residue_count, 0) < 1
+          ) {
+            return false;
+          }
+          qStruct = {
+            filename: String(qs.filename || "structure.pdb"),
+            extension: String(qs.extension || ".pdb"),
+            viewer_format: qs.viewer_format === "cif" ? "cif" : "pdb",
+            chains: qs.chains.map(String),
+            residue_count: safeInt(qs.residue_count, 1),
+            atom_count: Math.max(1, safeInt(qs.atom_count, 1)),
+            min_res_seq: safeInt(qs.min_res_seq, 1),
+            max_res_seq: safeInt(qs.max_res_seq, safeInt(qs.residue_count, 1)),
+            mean_bfactor: safeNum(qs.mean_bfactor, 0),
+            min_bfactor: safeNum(qs.min_bfactor, safeNum(qs.mean_bfactor, 0)),
+            max_bfactor: safeNum(qs.max_bfactor, safeNum(qs.mean_bfactor, 0)),
+            ca_trace: qs.ca_trace,
+            atoms: Array.isArray(qs.atoms) ? qs.atoms : [],
+            raw_coordinates: String(qs.raw_coordinates || "")
+          };
+        }
         var qLen = (qStruct && qStruct.residue_count) || 1;
         var norm = sanitizePreNormalizedPayload(incoming, qLen);
-        var prov = (incoming.provenance && typeof incoming.provenance === "object")
+        var prov = (incoming.provenance && typeof incoming.provenance === "object" && !Array.isArray(incoming.provenance))
           ? incoming.provenance
           : (DASHBOARD_DATA.provenance || {});
 
@@ -5155,7 +5331,7 @@
             document.getElementById("target-overlay-status").textContent = "";
           }
           document.getElementById("btn-load-target-3d").style.display = "none";
-          window.highlightResidueRange(0, 0, "");
+          window.highlightResidueRange(null, null, "");
           refreshAll();
         }
         window.clearResidueHighlight = clearHighlightSelection;

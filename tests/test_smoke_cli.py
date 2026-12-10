@@ -21,17 +21,45 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import pytest
+
+import search
+
+_AMBIENT_STRIP_VARS = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+    "FOLDSEEK_MAX_POLL_SECONDS",
+    "GTK_THEME",
+    "COLORFGBG",
+)
 
 
-def _run_cli(args: list[str], cwd: Path, ws_root: Path) -> subprocess.CompletedProcess[str]:
-    env = os.environ.copy()
-    env["FOLDSEEK_WORKSPACE_ROOT"] = str(ws_root)
+def _run_cli(
+    args: list[str],
+    cwd: Path,
+    ws_root: Path | None,
+    *,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in os.environ.items() if k not in _AMBIENT_STRIP_VARS}
+    if ws_root is not None:
+        env["FOLDSEEK_WORKSPACE_ROOT"] = str(ws_root)
+    if extra_env:
+        env.update(extra_env)
     return subprocess.run(
         [sys.executable, *args],
         cwd=str(cwd),
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
 
@@ -68,9 +96,11 @@ def test_backward_compatible_search_stdout_redirection(
 
 def test_monorepo_symlink_cli_compatibility(
     project_root: Path,
-     isolated_workspace: Path,
+    isolated_workspace: Path,
     tmp_path: Path,
 ) -> None:
+    if not (project_root / "skills" / "foldseek_structural_search" / "scripts").is_dir():
+        pytest.skip("Repository symlinks are not materialized as directories on this checkout.")
     symlink_script = project_root / "skills" / "foldseek_structural_search" / "scripts" / "search.py"
     symlink_sample = (
         project_root / "skills" / "foldseek_structural_search" / "sample_data" / "sample_query.pdb"
@@ -151,3 +181,147 @@ def test_unsupported_fasta_and_missing_file_exit_code_1(
         ws_root=isolated_workspace,
     )
     assert proc_uniprot.returncode == 1
+
+
+def test_fail_closed_cli_and_env_flags(
+    project_root: Path,
+    sample_pdb_path: Path,
+    sample_results_path: Path,
+    isolated_workspace: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Empty FOLDSEEK_WORKSPACE_ROOT must fail closed instead of falling back
+    proc_empty_ws = _run_cli(
+        [str(project_root / "scripts" / "search.py"), str(sample_pdb_path), "-o", str(tmp_path / "out.json"), "--mock"],
+        cwd=project_root,
+        ws_root=None,
+        extra_env={"FOLDSEEK_WORKSPACE_ROOT": ""},
+    )
+    assert proc_empty_ws.returncode == 1
+    assert "FOLDSEEK_WORKSPACE_ROOT" in proc_empty_ws.stderr
+
+    # Tilde in FOLDSEEK_WORKSPACE_ROOT expands against HOME instead of creating ./~
+    fake_home = tmp_path / "fake_home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
+    monkeypatch.setenv("FOLDSEEK_WORKSPACE_ROOT", "~/foldseek_ws")
+    assert search.resolve_workspace_root() == (fake_home / "foldseek_ws").resolve()
+
+    # Invalid FOLDSEEK_MAX_POLL_SECONDS values must fail closed naming the env var
+    for bad_poll in ("nan", "inf", "-5", "0", "abc", ""):
+        monkeypatch.setenv("FOLDSEEK_MAX_POLL_SECONDS", bad_poll)
+        with pytest.raises(ValueError, match="FOLDSEEK_MAX_POLL_SECONDS"):
+            search.submit_and_poll_foldseek(sample_pdb_path, ["pdb100"])
+    monkeypatch.delenv("FOLDSEEK_MAX_POLL_SECONDS", raising=False)
+
+    # Empty -o / --dashboard flags fail closed across all CLIs
+    proc_search_empty_o = _run_cli(
+        [str(project_root / "scripts" / "search.py"), str(sample_pdb_path), "-o", "", "--mock"],
+        cwd=project_root,
+        ws_root=isolated_workspace,
+    )
+    assert proc_search_empty_o.returncode == 1
+
+    proc_search_empty_dash = _run_cli(
+        [
+            str(project_root / "scripts" / "search.py"),
+            str(sample_pdb_path),
+            "-o",
+            str(tmp_path / "valid.json"),
+            "--dashboard",
+            "",
+            "--mock",
+        ],
+        cwd=project_root,
+        ws_root=isolated_workspace,
+    )
+    assert proc_search_empty_dash.returncode == 1
+
+    # run_pipeline -o "" must fail closed without writing to CWD
+    empty_cwd = tmp_path / "clean_cwd"
+    empty_cwd.mkdir()
+    proc_pipe_empty = _run_cli(
+        [str(project_root / "scripts" / "run_pipeline.py"), str(sample_pdb_path), "-o", "", "--mock"],
+        cwd=empty_cwd,
+        ws_root=isolated_workspace,
+    )
+    assert proc_pipe_empty.returncode == 1
+    assert list(empty_cwd.iterdir()) == []
+
+    # run_pipeline --serve --port 0 must fail before running pipeline or creating outputs
+    port_out = tmp_path / "port_zero_out"
+    proc_port_zero = _run_cli(
+        [
+            str(project_root / "scripts" / "run_pipeline.py"),
+            str(sample_pdb_path),
+            "-o",
+            str(port_out),
+            "--mock",
+            "--serve",
+            "--port",
+            "0",
+        ],
+        cwd=project_root,
+        ws_root=isolated_workspace,
+    )
+    assert proc_port_zero.returncode == 1
+    assert "Invalid HTTP port" in proc_port_zero.stderr
+    assert not port_out.exists()
+
+    # generate_dashboard -o "" and -o <existing_dir> fail cleanly without tracebacks
+    for bad_out in ("", str(tmp_path)):
+        proc_dash = _run_cli(
+            [
+                str(project_root / "scripts" / "generate_dashboard.py"),
+                "--input_structure",
+                str(sample_pdb_path),
+                "--results_json",
+                str(sample_results_path),
+                "-o",
+                bad_out,
+            ],
+            cwd=project_root,
+            ws_root=isolated_workspace,
+        )
+        assert proc_dash.returncode == 1
+        assert "Traceback" not in proc_dash.stderr
+
+
+def test_search_cli_cp1252_unicode_stdout_safety(
+    project_root: Path,
+    sample_pdb_path: Path,
+    isolated_workspace: Path,
+    tmp_path: Path,
+) -> None:
+    # Run search.main() in a subprocess forced to cp1252 stdio with Unicode target text
+    out_json = tmp_path / "cp1252_out.json"
+    driver = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import search; "
+        "search.load_mock_results = lambda dbs: {'results': [{'db': 'pdb100', 'alignments': [{"
+        "'target': '1UBQ_A \\u03b1-helix \\u03b2-sheet S\\u00f6ding motif [Homo sapiens]', "
+        "'eval': 1e-12, 'prob': 0.99, 'seqId': 0.45, 'qStartPos': 1, 'qEndPos': 55, 'qLen': 60, 'alnLength': 55}]}]}; "
+        "raise SystemExit(search.main([sys.argv[2], '-o', sys.argv[3], '--mock']))"
+    )
+    proc = _run_cli(
+        ["-c", driver, str(project_root / "scripts"), str(sample_pdb_path), str(out_json)],
+        cwd=project_root,
+        ws_root=isolated_workspace,
+        extra_env={"PYTHONIOENCODING": "cp1252"},
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "### All Structural Matches" in proc.stdout
+    assert "UnicodeEncodeError" not in proc.stderr
+
+
+def test_mock_databases_filter_honors_unpopulated_valid_db() -> None:
+    filtered = search.load_mock_results(["BFVD"])
+    groups = filtered["results"]
+    assert [g["db"] for g in groups] == ["BFVD"]
+    assert groups[0]["alignments"] == []
+
+    mixed = search.load_mock_results(["pdb100", "BFVD"])
+    assert [g["db"] for g in mixed["results"]] == ["pdb100", "BFVD"]
+    assert len(mixed["results"][0]["alignments"]) > 0
+    assert mixed["results"][1]["alignments"] == []

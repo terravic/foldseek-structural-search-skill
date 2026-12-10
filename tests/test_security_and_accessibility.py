@@ -18,17 +18,25 @@ from __future__ import annotations
 
 from functools import partial
 import http.client
+import http.server
+import io
+import json
 from pathlib import Path
 import re
-import socketserver
+import shutil
+import socket
+import subprocess
 import threading
 from typing import Any
+import urllib.error
+import urllib.request
 import pytest
 
 import generate_dashboard
 import run_pipeline
 import search
 import visualize_alignments
+import visualize_structure
 
 
 def _relative_luminance(hex_color: str) -> float:
@@ -144,27 +152,41 @@ def test_search_rejects_invalid_ticket_id_and_strips_multipart_crlf(
 
 
 def test_local_http_handler_emits_security_headers_and_blocks_directory_listing(
+    project_root: Path,
     tmp_path: Path,
 ) -> None:
     (tmp_path / "dashboard.html").write_text("<!DOCTYPE html><title>ok</title>\n", encoding="utf-8")
-    handler = partial(run_pipeline._HardenedDashboardHandler, directory=str(tmp_path))
+    expected_hash = generate_dashboard.compute_app_script_csp_hash(
+        (project_root / "assets" / "dashboard_template.html").read_text(encoding="utf-8")
+    )
 
     class _SilentHandler(run_pipeline._HardenedDashboardHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
 
+    assert issubclass(run_pipeline._LocalDashboardServer, http.server.ThreadingHTTPServer)
+    assert run_pipeline._LocalDashboardServer.daemon_threads is True
+
     silent_handler = partial(_SilentHandler, directory=str(tmp_path))
-    with socketserver.TCPServer(("127.0.0.1", 0), silent_handler) as httpd:
+    with run_pipeline._LocalDashboardServer(("127.0.0.1", 0), silent_handler) as httpd:
         port = httpd.server_address[1]
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
+        stalled_sock = socket.create_connection(("127.0.0.1", port), timeout=5)
         try:
+            # Hold an incomplete HTTP request open; multi-threaded server must still serve other clients
+            stalled_sock.sendall(b"GET /dashboard.html HTTP/1.1\r\n")
+
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
             conn.request("GET", "/dashboard.html")
             resp = conn.getresponse()
             _ = resp.read()
             assert resp.status == 200
-            assert "default-src 'none'" in (resp.getheader("Content-Security-Policy") or "")
+            csp = resp.getheader("Content-Security-Policy") or ""
+            assert "default-src 'none'" in csp
+            assert f"script-src 'self' {expected_hash};" in csp
+            script_src = re.search(r"script-src[^;]+", csp)
+            assert script_src is not None and "'unsafe-inline'" not in script_src.group(0)
             assert resp.getheader("X-Content-Type-Options") == "nosniff"
             assert resp.getheader("X-Frame-Options") == "DENY"
             assert resp.getheader("Referrer-Policy") == "no-referrer"
@@ -176,9 +198,8 @@ def test_local_http_handler_emits_security_headers_and_blocks_directory_listing(
             assert dir_resp.status == 403
             conn.close()
         finally:
+            stalled_sock.close()
             httpd.shutdown()
-
-    assert handler is not None
 
 
 def test_dashboard_semantic_landmarks_accessibility_and_contrast(project_root: Path) -> None:
@@ -285,3 +306,429 @@ def test_dashboard_header_title_utc_and_icon_only_theme_controls(
         assert "<svg " in btn_inner
         visible_text = re.sub(r"<[^>]+>", "", btn_inner).strip()
         assert visible_text == "", f"Theme button {btn_id} should be icon-only, found text: {visible_text!r}"
+
+
+def test_safe_json_for_script_tag_escapes_html_and_rejects_nan() -> None:
+    tricky = {"title": "A --> B <!-- comment </script>"}
+    encoded = generate_dashboard._safe_json_for_script_tag(tricky)
+    assert "<" not in encoded
+    assert ">" not in encoded
+    assert "\\!" not in encoded
+    assert "\\>" not in encoded
+    assert json.loads(encoded) == tricky
+
+    if shutil.which("node"):
+        proc = subprocess.run(
+            ["node", "-e", "const d = JSON.parse(process.argv[1]); if (d.title !== process.argv[2]) process.exit(2);", encoded, tricky["title"]],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+
+    with pytest.raises(ValueError):
+        generate_dashboard._safe_json_for_script_tag({"bad": float("nan")})
+    with pytest.raises(ValueError):
+        generate_dashboard._safe_json_for_script_tag({"bad": float("inf")})
+
+
+def test_markdown_tables_escape_pipes_and_newlines(
+    sample_pdb_path: Path,
+    sample_results_path: Path,
+) -> None:
+    query_meta = visualize_structure.parse_structure_metadata(sample_pdb_path)
+    raw = json.loads(sample_results_path.read_text(encoding="utf-8"))
+    analytics = visualize_alignments.build_alignment_analytics(
+        raw, fallback_query_len=query_meta["residue_count"]
+    )
+    md = run_pipeline.compose_synthesis_markdown(query_meta, analytics, raw)
+    # Count unescaped pipes per Markdown table row (cluster table has 4 columns => 5 pipes)
+    in_cluster_table = False
+    for line in md.splitlines():
+        if line.startswith("| Functional Theme / Protein Family |"):
+            in_cluster_table = True
+            continue
+        if in_cluster_table:
+            if not line.startswith("|"):
+                in_cluster_table = False
+                continue
+            unescaped_pipes = len(re.findall(r"(?<!\\)\|", line))
+            assert unescaped_pipes == 5, f"Broken Markdown table row: {line!r}"
+
+    # Verify newlines and pipes in target_id are sanitized in search.py table
+    multiline_raw = {
+        "results": [
+            {
+                "db": "cath50",
+                "alignments": [
+                    {
+                        "target": "cath|4_3_0|1ubqA00/1-76 Line1\r\nLine2",
+                        "eval": 1e-10,
+                        "prob": 0.98,
+                        "seqId": 0.5,
+                        "qStartPos": 1,
+                        "qEndPos": 50,
+                        "qLen": 60,
+                        "alnLength": 50,
+                    }
+                ],
+            }
+        ]
+    }
+    table = search.format_markdown_matches_table(multiline_raw, include_citation=False)
+    data_rows = [ln for ln in table.splitlines() if ln.startswith("| ") and "Target ID" not in ln]
+    assert len(data_rows) == 1
+    assert len(re.findall(r"(?<!\\)\|", data_rows[0])) == 7
+    assert "Line1 Line2" in data_rows[0]
+
+
+def test_fallback_http_client_blocks_downgrade_redirects_and_bad_utf8(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    handler = search._HttpsOnlyRedirectHandler()
+    orig_req = urllib.request.Request("https://search.foldseek.com/api/ticket")
+
+    with pytest.raises(urllib.error.URLError, match="Blocked unsafe redirect"):
+        handler.redirect_request(orig_req, None, 302, "Found", {}, "http://search.foldseek.com/api/ticket")
+
+    with pytest.raises(urllib.error.URLError, match="Blocked unsafe redirect"):
+        handler.redirect_request(orig_req, None, 302, "Found", {}, "https://evil.example/api/ticket")
+
+    same_host = handler.redirect_request(orig_req, None, 302, "Found", {}, "/api/ticket/v2")
+    assert same_host is not None
+    assert same_host.full_url == "https://search.foldseek.com/api/ticket/v2"
+
+    # Verify _FallbackHttpClient disables ambient proxies, wraps invalid UTF-8, and closes HTTPError
+    client = search._FallbackHttpClient("https://search.foldseek.com", qps=1000.0)
+    with pytest.raises(ValueError, match="Only HTTPS"):
+        client.fetch_json("http://search.foldseek.com/api/ticket")
+
+    captured_handlers: list[Any] = []
+
+    class _BadUtf8Resp:
+        def read(self) -> bytes:
+            return b"\xff\xfe\xfd"
+
+        def __enter__(self) -> "_BadUtf8Resp":
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+    class _FakeOpener:
+        def open(self, req: Any, timeout: float = 30.0) -> _BadUtf8Resp:
+            return _BadUtf8Resp()
+
+    def _fake_build_opener(*handlers: Any) -> _FakeOpener:
+        captured_handlers.extend(handlers)
+        return _FakeOpener()
+
+    monkeypatch.setattr(urllib.request, "build_opener", _fake_build_opener)
+    with pytest.raises(search.HttpError, match="Network error"):
+        client.fetch_json("https://search.foldseek.com/api/ticket")
+    assert any(isinstance(h, urllib.request.ProxyHandler) and h.proxies == {} for h in captured_handlers)
+    assert any(isinstance(h, search._HttpsOnlyRedirectHandler) for h in captured_handlers)
+
+    closed_flag = {"closed": False}
+
+    class _TrackCloseHttpError(urllib.error.HTTPError):
+        def close(self) -> None:
+            closed_flag["closed"] = True
+            super().close()
+
+    class _ErrorOpener:
+        def open(self, req: Any, timeout: float = 30.0) -> Any:
+            raise _TrackCloseHttpError(
+                req.full_url, 503, "Unavailable", {}, io.BytesIO(b"busy")
+            )
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *a: _ErrorOpener())
+    with pytest.raises(search.HttpError) as exc_info:
+        client.fetch_json("https://search.foldseek.com/api/ticket")
+    assert exc_info.value.status_code == 503
+    assert closed_flag["closed"] is True
+
+
+def test_client_js_security_parity_and_highlighting(project_root: Path) -> None:
+    if not shutil.which("node"):
+        pytest.skip("Node.js not installed; skipping client JS parity verification.")
+
+    raw_hits_fixture = {
+        "results": [
+            {
+                "db": "pdb100",
+                "alignments": [
+                    {
+                        "target": "1UBQ_A Ubiquitin homolog [Homo sapiens]",
+                        "eValue": 1e-120,
+                        "prob": 0.91,
+                        "seqId": 0.42,
+                        "qStartPos": 1,
+                        "qEndPos": 55,
+                        "qLen": 60,
+                        "alnLength": 55,
+                        "score": 180.5,
+                    },
+                    {
+                        "target": "2UBQ_A Partial motif hit [Danio rerio]",
+                        "eval": 1e-20,
+                        "prob": 0.99,
+                        "seqId": 0.22,
+                        "qStartPos": 1,
+                        "qEndPos": 15,
+                        "qLen": 60,
+                        "alnLength": 15,
+                        "score": 95.0,
+                    },
+                    {
+                        "target": "3UBQ_A Negative seqid edge case [Mus musculus]",
+                        "eval": 1e-10,
+                        "prob": 0.88,
+                        "seqId": -0.5,
+                        "qStartPos": 1,
+                        "qEndPos": 45,
+                        "qLen": 60,
+                        "alnLength": 45,
+                        "score": 70.0,
+                    },
+                    {
+                        "target": "4UBQ_A One percent mismatch hit [Rattus norvegicus]",
+                        "eval": 1e-8,
+                        "prob": 0.85,
+                        "seqId": 1.0,
+                        "missmatches": 55,
+                        "qStartPos": 1,
+                        "qEndPos": 56,
+                        "qLen": 60,
+                        "alnLength": 56,
+                    },
+                ],
+            },
+            {
+                "db": "cath50",
+                "alignments": [
+                    {
+                        "target": "cath|4_3_0|1ubqA00/1-76 Beta-grasp domain [Homo sapiens]",
+                        "eval": 1e-6,
+                        "prob": 0.84,
+                        "seqId": 0.19,
+                        "qStartPos": 1,
+                        "qEndPos": 50,
+                        "qLen": 60,
+                        "alnLength": 50,
+                    }
+                ],
+            },
+            {
+                "db": "afdb50",
+                "alignments": [
+                    {
+                        "target": "P69905 Hemoglobin subunit alpha OS=Homo sapiens OX=9606",
+                        "eval": 1e-5,
+                        "prob": 0.82,
+                        "seqId": 0.18,
+                        "qStartPos": 1,
+                        "qEndPos": 50,
+                        "qLen": 60,
+                        "alnLength": 50,
+                    }
+                ],
+            },
+            {"db": "BFVD", "alignments": []},
+        ]
+    }
+    py_analytics = visualize_alignments.build_alignment_analytics(raw_hits_fixture, fallback_query_len=60)
+
+    wrapped_cif = "\ufeff" + "\n".join(
+        [
+            "data_WRAP",
+            "loop_",
+            "_atom_site.group_PDB",
+            "_atom_site.label_atom_id",
+            "_atom_site.label_comp_id",
+            "_atom_site.auth_asym_id",
+            "_atom_site.label_seq_id",
+            "_atom_site.auth_seq_id",
+            "_atom_site.Cartn_x",
+            "_atom_site.Cartn_y",
+            "_atom_site.Cartn_z",
+            "_atom_site.B_iso_or_equiv",
+            "_atom_site.type_symbol",
+            "ATOM CA ALA A 1 101",
+            "1.0 2.0 3.0 80.0 C",
+            "ATOM H ALA A 1 101 1.1 2.1 3.1 80.0 H",
+            "ATOM CA GLY A 2 102 4.8 2.1 3.2 82.0 C",
+        ]
+    )
+    py_cif = visualize_structure._parse_cif_coordinates(wrapped_cif.lstrip("\ufeff"))
+
+    node_probe = r"""
+const fs = require("fs");
+const vm = require("vm");
+const tpl = fs.readFileSync(process.argv[1], "utf8");
+const rawHits = JSON.parse(process.argv[2]);
+const wrappedCif = process.argv[3];
+const m = tpl.match(/<script\s+id="foldseek-dashboard-app"[^>]*>([\s\S]*?)<\/script>/);
+if (!m) { throw new Error("App script not found"); }
+
+// Extract pure helper block before DOM initialization by injecting a stubbed browser context
+const stubCtx = {
+  setTransform() {}, clearRect() {}, fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {},
+  closePath() {}, arc() {}, fill() {}, stroke() {}, save() {}, restore() {},
+  createLinearGradient() { return { addColorStop() {} }; },
+  createRadialGradient() { return { addColorStop() {} }; },
+  fillText() {}, measureText() { return { width: 10 }; }
+};
+const stubEl = () => ({
+  style: {},
+  classList: { toggle() {}, add() {}, remove() {} },
+  setAttribute() {},
+  removeAttribute() {},
+  getAttribute() { return ""; },
+  addEventListener() {},
+  querySelectorAll() { return []; },
+  querySelector() { return stubEl(); },
+  getBoundingClientRect() { return { width: 600, height: 400, left: 0, top: 0 }; },
+  parentElement: { getBoundingClientRect() { return { width: 600, height: 400, left: 0, top: 0 }; } },
+  getContext() { return stubCtx; },
+  textContent: "",
+  innerHTML: "",
+  value: "",
+  href: "",
+  disabled: false,
+  hidden: true,
+  focus() {}
+});
+const payloadObj = {
+  title: "Test",
+  generated_at_utc: "2026-01-01T00:00:00Z",
+  system_theme: "light",
+  query_structure: {
+    filename: "q.pdb", extension: ".pdb", viewer_format: "pdb", chains: ["A", "B"],
+    residue_count: 2, atom_count: 2, min_res_seq: 0, max_res_seq: 1,
+    mean_bfactor: 80, min_bfactor: 80, max_bfactor: 80,
+    ca_trace: [
+      { res: 0, chain: "A", resn: "ALA", x: 0, y: 0, z: 0, b: 80, ss: "C" },
+      { res: 0, chain: "B", resn: "GLY", x: 4, y: 0, z: 0, b: 80, ss: "C" }
+    ],
+    atoms: [], raw_coordinates: ""
+  },
+  summary_kpis: { query_len: 2, total_hits: 0, high_confidence_hits: 0, twilight_zone_hits: 0, best_hit_accession: "None", best_hit_evalue: "N/A", databases_searched: [] },
+  hits: [], coverage_profile: [0, 0], database_breakdown: [], functional_clusters: [],
+  provenance: { citation_text: "", foldseek_url: "https://search.foldseek.com/search", github_url: "https://github.com/steineggerlab/foldseek", disclaimer: "" }
+};
+const payloadEl = Object.assign(stubEl(), { textContent: JSON.stringify(payloadObj) });
+const doc = {
+  documentElement: { setAttribute() {} },
+  getElementById(id) { return id === "foldseek-dashboard-payload" ? payloadEl : stubEl(); },
+  querySelectorAll() { return []; },
+  querySelector() { return stubEl(); },
+  addEventListener() {}
+};
+const win = {
+  document: doc,
+  innerWidth: 1200,
+  innerHeight: 800,
+  location: { protocol: "file:", search: "" },
+  addEventListener() {},
+  matchMedia() { return { matches: false, addEventListener() {} }; },
+  localStorage: { getItem() { return null; }, setItem() {} },
+  requestAnimationFrame() {},
+  URL: URL
+};
+const ctx = vm.createContext({
+  window: win, document: doc, navigator: {}, URL: URL,
+  setInterval() { return 0; }, setTimeout() { return 0; }, clearTimeout() {},
+  Math: Math, JSON: JSON, Object: Object, Array: Array, Number: Number, String: String, RegExp: RegExp, Error: Error,
+  isFinite: isFinite, isNaN: isNaN, parseFloat: parseFloat, parseInt: parseInt, encodeURIComponent: encodeURIComponent
+});
+const exportedSrc = m[1].replace(
+  /initTheme\(\);/,
+  "window.__EXPORTS = { isSafeHttpsUrl, ALLOWED_TARGET_HOSTS, normalizeFoldseekHitsClientSide, parseStructureClientSide, applySanitizedDashboardUpdate, isResActive, getState: function(){ return state; }, getData: function(){ return DASHBOARD_DATA; } }; initTheme();"
+);
+vm.runInContext(exportedSrc, ctx);
+const ex = win.__EXPORTS;
+
+// 1. Security checks on isSafeHttpsUrl & applySanitizedDashboardUpdate
+const urlChecks = {
+  protoConstructor: ex.isSafeHttpsUrl("https://constructor/x", ex.ALLOWED_TARGET_HOSTS),
+  protoToString: ex.isSafeHttpsUrl("https://toString/x", ex.ALLOWED_TARGET_HOSTS),
+  altPort: ex.isSafeHttpsUrl("https://files.rcsb.org:8443/download/1UBQ.cif", ex.ALLOWED_TARGET_HOSTS),
+  creds: ex.isSafeHttpsUrl("https://user:pass@files.rcsb.org/download/1UBQ.cif", ex.ALLOWED_TARGET_HOSTS),
+  validRcsb: ex.isSafeHttpsUrl("https://files.rcsb.org/download/1UBQ.cif", ex.ALLOWED_TARGET_HOSTS),
+  validPort443: ex.isSafeHttpsUrl("https://files.rcsb.org:443/download/1UBQ.cif", ex.ALLOWED_TARGET_HOSTS)
+};
+const origData = ex.getData();
+const badUpdateEmpty = ex.applySanitizedDashboardUpdate({ query_structure: {} });
+const badUpdateArr = ex.applySanitizedDashboardUpdate({ query_structure: [] });
+const dataPreserved = ex.getData() === origData;
+
+// 2. Normalizer & mmCIF parity
+const jsNorm = ex.normalizeFoldseekHitsClientSide(rawHits, 60);
+const jsCif = ex.parseStructureClientSide("wrapped.cif", wrappedCif);
+
+// 3. Residue 0 and multi-chain highlighting
+win.highlightResidueRange(0, 0, "Chain B res 0", false, "B");
+const res0ActiveB = ex.isResActive(0, "B");
+const res0ActiveA = ex.isResActive(0, "A");
+const rangeAfter0 = ex.getState().highlightRange;
+win.highlightResidueRange(null, null, "");
+const rangeAfterNull = ex.getState().highlightRange;
+
+console.log(JSON.stringify({
+  urlChecks, badUpdateEmpty, badUpdateArr, dataPreserved,
+  jsNorm, jsCif, res0ActiveB, res0ActiveA, rangeAfter0, rangeAfterNull
+}));
+"""
+    proc = subprocess.run(
+        ["node", "-e", node_probe, str(project_root / "assets" / "dashboard_template.html"), json.dumps(raw_hits_fixture), wrapped_cif],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+
+    # Security assertions
+    assert out["urlChecks"]["protoConstructor"] is False
+    assert out["urlChecks"]["protoToString"] is False
+    assert out["urlChecks"]["altPort"] is False
+    assert out["urlChecks"]["creds"] is False
+    assert out["urlChecks"]["validRcsb"] is True
+    assert out["urlChecks"]["validPort443"] is True
+    assert out["badUpdateEmpty"] is False
+    assert out["badUpdateArr"] is False
+    assert out["dataPreserved"] is True
+
+    # Python-vs-JS hit normalizer parity assertions
+    js_hits = out["jsNorm"]["hits"]
+    py_hits = py_analytics["hits"]
+    assert len(js_hits) == len(py_hits)
+    for jh, ph in zip(js_hits, py_hits):
+        for field in (
+            "rank",
+            "accession",
+            "organism",
+            "prob_display",
+            "neg_log10_evalue",
+            "seq_identity_pct",
+            "q_cov_pct",
+            "homology_regime",
+            "target_structure_url",
+        ):
+            assert jh[field] == ph[field], f"Parity mismatch on {field} for {ph['accession']}: JS={jh[field]!r} vs PY={ph[field]!r}"
+    assert out["jsNorm"]["summary_kpis"]["databases_searched"] == py_analytics["summary_kpis"]["databases_searched"]
+    assert out["jsNorm"]["summary_kpis"]["twilight_zone_hits"] == py_analytics["summary_kpis"]["twilight_zone_hits"]
+
+    # Python-vs-JS wrapped mmCIF parser parity assertions
+    assert out["jsCif"]["atom_count"] == py_cif["atom_count"] == 2
+    assert out["jsCif"]["residue_count"] == py_cif["residue_count"] == 2
+    assert [pt["res"] for pt in out["jsCif"]["ca_trace"]] == [pt["res"] for pt in py_cif["ca_trace"]] == [1, 2]
+
+    # Residue 0 & multi-chain highlighting assertions
+    assert out["rangeAfter0"] is not None
+    assert out["rangeAfter0"]["start"] == 0
+    assert out["rangeAfter0"]["chain"] == "B"
+    assert out["res0ActiveB"] is True
+    assert out["res0ActiveA"] is False
+    assert out["rangeAfterNull"] is None

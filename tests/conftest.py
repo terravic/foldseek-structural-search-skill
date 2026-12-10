@@ -51,6 +51,25 @@ def sample_results_path() -> Path:
     return PROJECT_ROOT / "sample_data" / "sample_foldseek_results.json"
 
 
+@pytest.fixture(autouse=True)
+def _isolate_ambient_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Strip ambient proxy, poll-timeout, and desktop theme variables for hermetic tests."""
+    for var in (
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+        "FOLDSEEK_MAX_POLL_SECONDS",
+        "GTK_THEME",
+        "COLORFGBG",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+
 @pytest.fixture()
 def isolated_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Provide an isolated workspace directory for testing license file creation."""
