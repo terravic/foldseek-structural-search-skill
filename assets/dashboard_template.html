@@ -1468,6 +1468,7 @@
         "Low Confidence": "[LO]"
       };
 
+      var DEFAULT_CAMERA = { rotX: -0.42, rotY: 0.58, panX: 0, panY: 0, zoom3D: 1.05 };
       var hasInitialHits = !!(DASHBOARD_DATA.hits && DASHBOARD_DATA.hits.length);
 
       var state = {
@@ -1496,13 +1497,21 @@
         viewer3D: null,
         queryModel: null,
         targetModel: null,
-        rotX: -0.42,
-        rotY: 0.58,
-        panX: 0,
-        panY: 0,
-        zoom3D: 1.05,
+        rotX: DEFAULT_CAMERA.rotX,
+        rotY: DEFAULT_CAMERA.rotY,
+        panX: DEFAULT_CAMERA.panX,
+        panY: DEFAULT_CAMERA.panY,
+        zoom3D: DEFAULT_CAMERA.zoom3D,
         hoverResidueText: ""
       };
+
+      function resetCameraState() {
+        state.rotX = DEFAULT_CAMERA.rotX;
+        state.rotY = DEFAULT_CAMERA.rotY;
+        state.panX = DEFAULT_CAMERA.panX;
+        state.panY = DEFAULT_CAMERA.panY;
+        state.zoom3D = DEFAULT_CAMERA.zoom3D;
+      }
 
       /* ---------------- Theme Engine ---------------- */
       var mediaDark = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
@@ -1514,7 +1523,7 @@
         return DASHBOARD_DATA.system_theme === "dark" ? "dark" : "light";
       }
 
-      function applyTheme(mode, persist) {
+      function applyTheme(mode, persist, skipRenders) {
         state.themeMode = mode;
         var effective = (mode === "system") ? resolveSystemTheme() : mode;
         state.resolvedTheme = effective;
@@ -1532,6 +1541,8 @@
           try { localStorage.setItem("foldseek_dashboard_theme", mode); } catch (_e) {}
         }
 
+        if (skipRenders) { return; }
+
         if (state.viewer3D && !state.useFallback3D) {
           state.viewer3D.setBackgroundColor(effective === "dark" ? "#16171D" : "#FFFFFF");
           refresh3DStyle();
@@ -1547,7 +1558,7 @@
         var saved = null;
         try { saved = localStorage.getItem("foldseek_dashboard_theme"); } catch (_e) {}
         var initial = (saved === "light" || saved === "dark" || saved === "system") ? saved : "system";
-        applyTheme(initial, false);
+        applyTheme(initial, false, true);
 
         ["light", "dark", "system"].forEach(function (m) {
           document.getElementById("theme-btn-" + m).addEventListener("click", function () {
@@ -1713,14 +1724,49 @@
       var BFACTOR_STOPS = ["#D97706", "#4F46E5", "#0D9488", "#059669"];
       var VDW_RADII = { C: 1.70, N: 1.55, O: 1.52, S: 1.80, P: 1.80 };
 
+      function maxInArray(arr, floorVal) {
+        var m = floorVal;
+        for (var i = 0; i < arr.length; i++) {
+          if (arr[i] > m) { m = arr[i]; }
+        }
+        return m;
+      }
+
+      var _indexedHitsRef = null;
+      var _hitByRankMap = {};
+      function getHitByRank(rank) {
+        var hits = DASHBOARD_DATA.hits || [];
+        if (_indexedHitsRef !== hits) {
+          _indexedHitsRef = hits;
+          _hitByRankMap = {};
+          for (var i = 0; i < hits.length; i++) {
+            _hitByRankMap[hits[i].rank] = hits[i];
+          }
+        }
+        return _hitByRankMap[rank] || null;
+      }
+
+      var _hexRgbCache = {};
+      var _hexRgbCacheSize = 0;
       function hexToRgb(hex) {
-        var h = String(hex || "#0D9488").replace("#", "");
+        var key = String(hex || "#0D9488");
+        var cached = _hexRgbCache[key];
+        if (cached) { return cached; }
+        var h = key.replace("#", "");
         if (h.length === 3) {
           h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
         }
         var n = parseInt(h, 16);
-        if (isNaN(n)) { return { r: 13, g: 148, b: 136 }; }
-        return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+        var rgb = isNaN(n)
+          ? { r: 13, g: 148, b: 136 }
+          : { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+        if (_hexRgbCacheSize >= 1024) {
+          _hexRgbCache = {};
+          _hexRgbCacheSize = 0;
+        }
+        _hexRgbCache[key] = rgb;
+        _hexRgbCacheSize += 1;
+        return rgb;
       }
 
       function rgbToHex(r, g, b) {
@@ -1777,7 +1823,7 @@
           return { n: "CA", rn: p.resn || "GLY", c: p.chain || "A", r: p.res, x: p.x, y: p.y, z: p.z, b: p.b, e: "C", ss: p.ss || "C" };
         });
         var prof = DASHBOARD_DATA.coverage_profile || [];
-        var peakDepth = Math.max.apply(null, prof.concat([1]));
+        var peakDepth = maxInArray(prof, 1);
 
         var cx = 0, cy = 0, cz = 0;
         var srcPts = trace.length ? trace : rawAtoms;
@@ -1848,20 +1894,12 @@
         });
 
         var byResAtoms = {};
-        var sidechainNameSet = { CA: true };
-        var heteroSidechainSet = {};
         var backboneSet = { N: true, CA: true, C: true, O: true, OXT: true };
 
         atoms.forEach(function (at) {
           var k = at.c + ":" + at.r;
           if (!byResAtoms[k]) { byResAtoms[k] = []; }
           byResAtoms[k].push(at);
-          if (at.n !== "N" && at.n !== "C" && at.n !== "O" && at.n !== "OXT") {
-            sidechainNameSet[at.n] = true;
-            if (at.n !== "CA" && at.e !== "C") {
-              heteroSidechainSet[at.n] = true;
-            }
-          }
         });
 
         var bonds = [];
@@ -2043,9 +2081,6 @@
         });
 
         molScene = {
-          cx: cx,
-          cy: cy,
-          cz: cz,
           maxR: maxR,
           peakDepth: peakDepth,
           minB: typeof q.min_bfactor === "number" ? q.min_bfactor : 50,
@@ -2058,9 +2093,7 @@
           atoms: atoms,
           surfaceAtoms: surfaceAtoms,
           bonds: bonds,
-          ribbonSegments: ribbonSegments,
-          sidechainAtomNames: Object.keys(sidechainNameSet),
-          heteroSidechainNames: Object.keys(heteroSidechainSet)
+          ribbonSegments: ribbonSegments
         };
       }
 
@@ -2201,13 +2234,8 @@
 
         for (var idx = 0; idx < modelAtoms.length; idx++) {
           var ma = modelAtoms[idx];
-          var rActive = isResActive(ma.resi, ma.chain);
-          var resHex = rActive ? webglResidueColor(ma) : mutedHex;
-          var atHex = rActive ? webglAtomColor(ma) : mutedHex;
-          if (window.$3Dmol && window.$3Dmol.CC) {
-            ma.color = window.$3Dmol.CC.color(resHex);
-          }
-          if (!rActive) { continue; }
+          if (!isResActive(ma.resi, ma.chain)) { continue; }
+          var atHex = webglAtomColor(ma);
           if (!allSerialsByHex[atHex]) { allSerialsByHex[atHex] = []; }
           allSerialsByHex[atHex].push(ma.serial);
 
@@ -2236,7 +2264,8 @@
               { sphere: { scale: 0.86, color: hex } }
             );
           });
-        } else if (state.repr === "cartoon") {
+        } else {
+          // cartoon, cartoon_sticks, or surface
           Object.keys(resByHex).forEach(function (hex) {
             var cSel = hlChain ? { chain: hlChain, resi: resByHex[hex] } : { resi: resByHex[hex] };
             state.queryModel.setStyle(
@@ -2244,29 +2273,22 @@
               { cartoon: { color: hex, arrows: true, thickness: 0.34, opacity: 1.0 } }
             );
           });
-        } else {
-          // cartoon_sticks or surface (inner cartoon + covalent sidechain sticks)
-          Object.keys(resByHex).forEach(function (hex) {
-            var csSel = hlChain ? { chain: hlChain, resi: resByHex[hex] } : { resi: resByHex[hex] };
-            state.queryModel.setStyle(
-              csSel,
-              { cartoon: { color: hex, arrows: true, thickness: 0.34, opacity: 1.0 } }
-            );
-          });
-          var stickRad = state.repr === "surface" ? 0.11 : 0.14;
-          Object.keys(scSerialsByHex).forEach(function (hex) {
-            state.queryModel.addStyle(
-              { serial: scSerialsByHex[hex] },
-              { stick: { radius: stickRad, color: hex } }
-            );
-          });
-          if (state.repr === "cartoon_sticks") {
-            Object.keys(hetScSerialsByHex).forEach(function (hex) {
+          if (state.repr !== "cartoon") {
+            var stickRad = state.repr === "surface" ? 0.11 : 0.14;
+            Object.keys(scSerialsByHex).forEach(function (hex) {
               state.queryModel.addStyle(
-                { serial: hetScSerialsByHex[hex] },
-                { sphere: { scale: 0.20, color: hex } }
+                { serial: scSerialsByHex[hex] },
+                { stick: { radius: stickRad, color: hex } }
               );
             });
+            if (state.repr === "cartoon_sticks") {
+              Object.keys(hetScSerialsByHex).forEach(function (hex) {
+                state.queryModel.addStyle(
+                  { serial: hetScSerialsByHex[hex] },
+                  { sphere: { scale: 0.20, color: hex } }
+                );
+              });
+            }
           }
         }
 
@@ -2282,6 +2304,7 @@
 
         if (state.repr === "surface") {
           try {
+            // Assign atom.color right before addSurface because 3Dmol surfaces read per-atom color
             if (window.$3Dmol && window.$3Dmol.CC) {
               for (var sIdx = 0; sIdx < modelAtoms.length; sIdx++) {
                 var sa = modelAtoms[sIdx];
@@ -2345,6 +2368,7 @@
             state.viewer3D.render();
           }
         }
+        syncFallbackSpinLoop();
       }
 
       function formatStatusReadout() {
@@ -2379,11 +2403,7 @@
 
       function reloadViewerModel() {
         rebuildMolecularScene();
-        state.rotX = -0.42;
-        state.rotY = 0.58;
-        state.panX = 0;
-        state.panY = 0;
-        state.zoom3D = 1.05;
+        resetCameraState();
         state.hoverResidueText = "";
         document.getElementById("viewer-selection-status").textContent = formatStatusReadout();
         document.getElementById("target-overlay-status").textContent = "";
@@ -2479,6 +2499,45 @@
 
       /* ---------------- Software 3D Macromolecular Projection Engine ---------------- */
       var lastProjectedResidues = [];
+      var _fallbackFramePending = false;
+      var _fallbackSpinRafId = 0;
+
+      function scheduleFallback3D() {
+        if (typeof window.requestAnimationFrame !== "function") {
+          drawFallback3D();
+          return;
+        }
+        if (_fallbackFramePending) { return; }
+        _fallbackFramePending = true;
+        window.requestAnimationFrame(function () {
+          _fallbackFramePending = false;
+          if (state.useFallback3D) { drawFallback3D(); }
+        });
+      }
+
+      function syncFallbackSpinLoop() {
+        if (state.spinning && state.useFallback3D) {
+          if (_fallbackSpinRafId || typeof window.requestAnimationFrame !== "function") { return; }
+          var lastTs = 0;
+          function tick(ts) {
+            if (!state.spinning || !state.useFallback3D) {
+              _fallbackSpinRafId = 0;
+              return;
+            }
+            var dt = lastTs ? Math.min(100, ts - lastTs) : 33;
+            lastTs = ts;
+            state.rotY += 0.028 * (dt / 33);
+            drawFallback3D();
+            _fallbackSpinRafId = window.requestAnimationFrame(tick);
+          }
+          _fallbackSpinRafId = window.requestAnimationFrame(tick);
+        } else if (_fallbackSpinRafId) {
+          if (typeof window.cancelAnimationFrame === "function") {
+            window.cancelAnimationFrame(_fallbackSpinRafId);
+          }
+          _fallbackSpinRafId = 0;
+        }
+      }
 
       function bindSoftwareViewport(vp) {
         var dragging = false;
@@ -2507,7 +2566,7 @@
               state.rotY += dx * 0.011;
               state.rotX = Math.max(-1.52, Math.min(1.52, state.rotX + dy * 0.011));
             }
-            drawFallback3D();
+            scheduleFallback3D();
             return;
           }
         });
@@ -2551,11 +2610,11 @@
         vp.addEventListener("wheel", function (e) {
           e.preventDefault();
           state.zoom3D = Math.max(0.45, Math.min(3.0, state.zoom3D * (e.deltaY < 0 ? 1.08 : 0.92)));
-          drawFallback3D();
+          scheduleFallback3D();
         }, { passive: false });
 
         window.addEventListener("resize", function () {
-          if (state.useFallback3D) { drawFallback3D(); }
+          if (state.useFallback3D) { scheduleFallback3D(); }
           else if (state.viewer3D) {
             try { state.viewer3D.resize(); state.viewer3D.render(); } catch (_e) {}
           }
@@ -3007,10 +3066,11 @@
           state.viewer3D.render();
         }
         renderDepthHistogram();
+        updateSeqHighlightSelection();
       };
 
       function selectHit(rank) {
-        var hit = DASHBOARD_DATA.hits.find(function (h) { return h.rank === rank; });
+        var hit = getHitByRank(rank);
         if (!hit) { return; }
         state.selectedRank = hit.rank;
         window.highlightResidueRange(hit.q_start, hit.q_end, hit.accession + " (" + hit.database + ")");
@@ -3028,7 +3088,7 @@
 
         var filtered = getFilteredHits();
         renderAlignmentTracks(filtered);
-        renderScatterPlot();
+        renderScatterPlot(filtered);
         renderTableRows(filtered);
       }
 
@@ -3195,42 +3255,44 @@
           document.getElementById("lbl-peak-depth").textContent =
             "Mean: " + safeNum(q.mean_bfactor, 0).toFixed(1) + " | H:Helix E:Strand";
 
-          // Secondary structure ribbon strip along y=4..12
+          // Secondary structure ribbon strip along y=4..12 (merged contiguous H/E runs)
           out.push('<line x1="' + padL + '" y1="8" x2="' + (padL + pW) + '" y2="8" stroke="' + txt + '" stroke-opacity="0.45" stroke-width="1.5"/>');
-          var segW = Math.max(1.2, pW / nPts);
-          for (var si = 0; si < nPts; si++) {
+          var si = 0;
+          while (si < nPts) {
             var ss = trace[si].ss || "C";
-            if (ss === "H" || ss === "E") {
-              var sx = padL + (si / nPts) * pW;
-              var sCol = ss === "H" ? "#0D9488" : "#4F46E5";
-              out.push('<rect x="' + sx.toFixed(1) + '" y="4" width="' + (segW + 0.4).toFixed(1) + '" height="8" rx="1" fill="' + sCol + '"/>');
-            }
+            if (ss !== "H" && ss !== "E") { si++; continue; }
+            var runStart = si;
+            while (si < nPts && (trace[si].ss || "C") === ss) { si++; }
+            var sx = padL + (runStart / nPts) * pW;
+            var sw = Math.max(1.6, ((si - runStart) / nPts) * pW + 0.4);
+            var sCol = ss === "H" ? "#0D9488" : "#4F46E5";
+            out.push('<rect x="' + sx.toFixed(1) + '" y="4" width="' + sw.toFixed(1) + '" height="8" rx="1" fill="' + sCol + '"/>');
           }
 
-          var bPath = "M " + padL + " " + (padT + pH);
+          var bPathParts = ["M ", padL, " ", padT + pH];
           for (var bi = 0; bi < nPts; bi++) {
             var bx = padL + ((bi + 0.5) / nPts) * pW;
             var bv = typeof trace[bi].b === "number" ? trace[bi].b : 0;
             var by = padT + pH - ((bv - lo) / (hi - lo)) * pH;
-            bPath += " L " + bx.toFixed(1) + " " + by.toFixed(1);
+            bPathParts.push(" L ", bx.toFixed(1), " ", by.toFixed(1));
           }
-          bPath += " L " + (padL + pW) + " " + (padT + pH) + " Z";
-          out.push('<path d="' + bPath + '" fill="rgba(79,70,229,0.16)" stroke="#4F46E5" stroke-width="1.5"/>');
+          bPathParts.push(" L ", padL + pW, " ", padT + pH, " Z");
+          out.push('<path d="' + bPathParts.join("") + '" fill="rgba(79,70,229,0.16)" stroke="#4F46E5" stroke-width="1.5"/>');
           out.push('<text x="' + (padL - 5) + '" y="' + (padT + 8) + '" text-anchor="end" font-size="10" font-family="DejaVu Sans Mono, monospace" fill="' + txt + '">' + hi + '</text>');
           out.push('<text x="' + (padL - 5) + '" y="' + (padT + pH) + '" text-anchor="end" font-size="10" font-family="DejaVu Sans Mono, monospace" fill="' + txt + '">' + lo + '</text>');
         } else {
-          var peak = Math.max.apply(null, prof.concat([0]));
+          var peak = maxInArray(prof, 0);
           var denom = Math.max(peak, 1);
           document.getElementById("lbl-peak-depth").textContent = "Peak: " + peak + " hits";
 
-          var path = "M " + padL + " " + (padT + pH);
+          var pathParts = ["M ", padL, " ", padT + pH];
           for (var i = 0; i < nPts; i++) {
             var px = padL + ((i + 0.5) / nPts) * pW;
             var py = padT + pH - (safeNum(prof[i], 0) / denom) * pH;
-            path += " L " + px.toFixed(1) + " " + py.toFixed(1);
+            pathParts.push(" L ", px.toFixed(1), " ", py.toFixed(1));
           }
-          path += " L " + (padL + pW) + " " + (padT + pH) + " Z";
-          out.push('<path d="' + path + '" fill="rgba(13,148,136,0.20)" stroke="#0D9488" stroke-width="1.5"/>');
+          pathParts.push(" L ", padL + pW, " ", padT + pH, " Z");
+          out.push('<path d="' + pathParts.join("") + '" fill="rgba(13,148,136,0.20)" stroke="#0D9488" stroke-width="1.5"/>');
           out.push('<text x="' + (padL - 5) + '" y="' + (padT + 8) + '" text-anchor="end" font-size="10" font-family="DejaVu Sans Mono, monospace" fill="' + txt + '">' + peak + '</text>');
           out.push('<text x="' + (padL - 5) + '" y="' + (padT + pH) + '" text-anchor="end" font-size="10" font-family="DejaVu Sans Mono, monospace" fill="' + txt + '">0</text>');
         }
@@ -3288,29 +3350,12 @@
             '</div>'
           );
         }).join("");
-
-        Array.prototype.forEach.call(box.querySelectorAll(".track-line"), function (el) {
-          var rk = safeInt(el.getAttribute("data-rank"), 0);
-          var hit = DASHBOARD_DATA.hits.find(function (item) { return item.rank === rk; });
-          bindActivate(el, function () { selectHit(rk); });
-          el.addEventListener("mousemove", function (evt) {
-            if (!hit) { return; }
-            showTooltip(
-              evt,
-              '<div class="mono"><strong>#' + safeInt(hit.rank, 0) + " " + esc(hit.accession) + "</strong> [" + esc(hit.database) + "]</div>" +
-              "<div>" + esc(hit.description) + "</div>" +
-              '<div class="mono" style="margin-top:3px; color:var(--text-secondary);">Q:' + safeInt(hit.q_start, 0) + "-" + safeInt(hit.q_end, 0) +
-              " (" + esc(hit.q_cov_display) + ") | P:" + esc(hit.prob_display) + " | ID:" + esc(hit.seq_identity_display) + "</div>"
-            );
-          });
-          el.addEventListener("mouseleave", hideTooltip);
-        });
       }
 
       /* ---------------- Scatter Plot ---------------- */
-      function renderScatterPlot() {
+      function renderScatterPlot(filteredHits) {
         var svg = document.getElementById("scatter-svg");
-        var hits = getFilteredHits();
+        var hits = filteredHits || getFilteredHits();
         var W = 700, H = 260, padL = 46, padR = 16, padT = 14, padB = 34;
         var pW = W - padL - padR, pH = H - padT - padB;
         var grid = state.resolvedTheme === "dark" ? "#292A30" : "#E7E5E4";
@@ -3318,9 +3363,15 @@
         var indigoTxt = state.resolvedTheme === "dark" ? "#818CF8" : "#4338CA";
 
         var yKey = state.scatterY;
-        var maxY = yKey === "prob"
-          ? 1.0
-          : Math.max(5.0, Math.ceil(Math.max.apply(null, hits.map(function (h) { return safeNum(h.neg_log10_evalue, 0); }).concat([5])) * 1.08));
+        var maxY = 1.0;
+        if (yKey !== "prob") {
+          var rawMaxY = 5.0;
+          for (var hi = 0; hi < hits.length; hi++) {
+            var nl = safeNum(hits[hi].neg_log10_evalue, 0);
+            if (nl > rawMaxY) { rawMaxY = nl; }
+          }
+          maxY = Math.max(5.0, Math.ceil(rawMaxY * 1.08));
+        }
 
         var out = [];
 
@@ -3366,23 +3417,6 @@
         });
 
         svg.innerHTML = out.join("");
-
-        Array.prototype.forEach.call(svg.querySelectorAll(".scatter-node"), function (node) {
-          var rk = safeInt(node.getAttribute("data-rank"), 0);
-          var hit = DASHBOARD_DATA.hits.find(function (item) { return item.rank === rk; });
-          bindActivate(node, function () { selectHit(rk); });
-          node.addEventListener("mousemove", function (evt) {
-            if (!hit) { return; }
-            showTooltip(
-              evt,
-              '<div class="mono"><strong>#' + safeInt(hit.rank, 0) + " " + esc(hit.accession) + "</strong></div>" +
-              "<div>" + esc(hit.description) + "</div>" +
-              '<div class="mono" style="margin-top:3px; color:var(--text-secondary);">Prob ' + esc(hit.prob_display) +
-              " | E " + esc(hit.evalue_display) + " | Seq ID " + esc(hit.seq_identity_display) + " | Len " + safeInt(hit.aln_len, 0) + "</div>"
-            );
-          });
-          node.addEventListener("mouseleave", hideTooltip);
-        });
       }
 
       /* ---------------- Monospaced Distribution Tables ---------------- */
@@ -3522,12 +3556,6 @@
             '</tr>'
           );
         }).join("");
-
-        Array.prototype.forEach.call(tbody.querySelectorAll("tr[data-rank]"), function (tr) {
-          bindActivate(tr, function () {
-            selectHit(safeInt(tr.getAttribute("data-rank"), 0));
-          });
-        });
       }
 
       function populateDbSelect() {
@@ -3653,6 +3681,9 @@
       }
 
       function tokenizeCifLine(line) {
+        if (line.indexOf("'") === -1 && line.indexOf('"') === -1) {
+          return line.split(/\s+/);
+        }
         var tokens = [];
         var re = /'([^']*)'|"([^"]*)"|(\S+)/g;
         var m;
@@ -3977,6 +4008,38 @@
             var isAtomLoop = headers.some(function (h) { return h.indexOf("_atom_site.") === 0; });
             var isHelixLoop = headers.some(function (h) { return h.indexOf("_struct_conf.") === 0; });
             var isSheetLoop = headers.some(function (h) { return h.indexOf("_struct_sheet_range.") === 0; });
+            var trackLoop = (isAtomLoop || isHelixLoop || isSheetLoop) && headers.length > 0;
+            var nCols = headers.length;
+
+            // Hoist column index lookups once per loop_ instead of per atom row
+            var cTypeIdx, hChIdx, hBegIdx, hEndIdx;
+            var sChIdx, sBegIdx, sEndIdx;
+            var grpIdx, atmIdx, rsnIdx, chnIdx, lblSeqIdx, authSeqIdx;
+            var xIdx, yIdx, zIdx, bIdx, altIdx, modIdx, elmIdx;
+            if (isHelixLoop) {
+              cTypeIdx = firstCol(colMap, ["_struct_conf.conf_type_id"]);
+              hChIdx = firstCol(colMap, ["_struct_conf.beg_auth_asym_id", "_struct_conf.beg_label_asym_id"]);
+              hBegIdx = firstCol(colMap, ["_struct_conf.beg_label_seq_id", "_struct_conf.beg_auth_seq_id"]);
+              hEndIdx = firstCol(colMap, ["_struct_conf.end_label_seq_id", "_struct_conf.end_auth_seq_id"]);
+            } else if (isSheetLoop) {
+              sChIdx = firstCol(colMap, ["_struct_sheet_range.beg_auth_asym_id", "_struct_sheet_range.beg_label_asym_id"]);
+              sBegIdx = firstCol(colMap, ["_struct_sheet_range.beg_label_seq_id", "_struct_sheet_range.beg_auth_seq_id"]);
+              sEndIdx = firstCol(colMap, ["_struct_sheet_range.end_label_seq_id", "_struct_sheet_range.end_auth_seq_id"]);
+            } else if (isAtomLoop) {
+              grpIdx = firstCol(colMap, ["_atom_site.group_PDB"]);
+              atmIdx = firstCol(colMap, ["_atom_site.label_atom_id", "_atom_site.auth_atom_id"]);
+              rsnIdx = firstCol(colMap, ["_atom_site.label_comp_id", "_atom_site.auth_comp_id"]);
+              chnIdx = firstCol(colMap, ["_atom_site.auth_asym_id", "_atom_site.label_asym_id"]);
+              lblSeqIdx = firstCol(colMap, ["_atom_site.label_seq_id"]);
+              authSeqIdx = firstCol(colMap, ["_atom_site.auth_seq_id"]);
+              xIdx = firstCol(colMap, ["_atom_site.Cartn_x"]);
+              yIdx = firstCol(colMap, ["_atom_site.Cartn_y"]);
+              zIdx = firstCol(colMap, ["_atom_site.Cartn_z"]);
+              bIdx = firstCol(colMap, ["_atom_site.B_iso_or_equiv"]);
+              altIdx = firstCol(colMap, ["_atom_site.label_alt_id"]);
+              modIdx = firstCol(colMap, ["_atom_site.pdbx_PDB_model_num"]);
+              elmIdx = firstCol(colMap, ["_atom_site.type_symbol"]);
+            }
 
             var rowTokens = [];
             while (i < nLines) {
@@ -3988,7 +4051,7 @@
                   i++;
                 }
                 if (i < nLines) { i++; }
-                if (isAtomLoop || isHelixLoop || isSheetLoop) {
+                if (trackLoop) {
                   rowTokens.push(semiChunks.join("\n").trim());
                 }
               } else {
@@ -3997,7 +4060,7 @@
                 if (dLine === "loop_" || dLine.charAt(0) === "_" || dLine.indexOf("data_") === 0) {
                   break;
                 }
-                if (isAtomLoop || isHelixLoop || isSheetLoop) {
+                if (trackLoop) {
                   var lineToks = tokenizeCifLine(dLine);
                   for (var lt = 0; lt < lineToks.length; lt++) {
                     rowTokens.push(lineToks[lt]);
@@ -4005,16 +4068,15 @@
                 }
                 i++;
               }
-              if (!(isAtomLoop || isHelixLoop || isSheetLoop) || !headers.length) {
-                continue;
-              }
-              while (rowTokens.length >= headers.length) {
-                var toks = rowTokens.splice(0, headers.length);
+              if (!trackLoop) { continue; }
+              var tokPos = 0;
+              var tokLen = rowTokens.length;
+              while (tokPos + nCols <= tokLen) {
+                var toks = (tokPos === 0 && tokLen === nCols)
+                  ? rowTokens
+                  : rowTokens.slice(tokPos, tokPos + nCols);
+                tokPos += nCols;
                 if (isHelixLoop) {
-                  var cTypeIdx = firstCol(colMap, ["_struct_conf.conf_type_id"]);
-                  var hChIdx = firstCol(colMap, ["_struct_conf.beg_auth_asym_id", "_struct_conf.beg_label_asym_id"]);
-                  var hBegIdx = firstCol(colMap, ["_struct_conf.beg_label_seq_id", "_struct_conf.beg_auth_seq_id"]);
-                  var hEndIdx = firstCol(colMap, ["_struct_conf.end_label_seq_id", "_struct_conf.end_auth_seq_id"]);
                   var cType = cTypeIdx !== undefined ? toks[cTypeIdx] : "HELX_P";
                   if (cType.toUpperCase().indexOf("HELX") === 0 && hBegIdx !== undefined && hEndIdx !== undefined) {
                     var hc = (hChIdx !== undefined && toks[hChIdx] !== "." && toks[hChIdx] !== "?") ? toks[hChIdx] : "A";
@@ -4024,9 +4086,6 @@
                     }
                   }
                 } else if (isSheetLoop) {
-                  var sChIdx = firstCol(colMap, ["_struct_sheet_range.beg_auth_asym_id", "_struct_sheet_range.beg_label_asym_id"]);
-                  var sBegIdx = firstCol(colMap, ["_struct_sheet_range.beg_label_seq_id", "_struct_sheet_range.beg_auth_seq_id"]);
-                  var sEndIdx = firstCol(colMap, ["_struct_sheet_range.end_label_seq_id", "_struct_sheet_range.end_auth_seq_id"]);
                   if (sBegIdx !== undefined && sEndIdx !== undefined) {
                     var sc = (sChIdx !== undefined && toks[sChIdx] !== "." && toks[sChIdx] !== "?") ? toks[sChIdx] : "A";
                     var sb = parseInt(toks[sBegIdx], 10), se = parseInt(toks[sEndIdx], 10);
@@ -4037,20 +4096,6 @@
                     }
                   }
                 } else if (isAtomLoop) {
-                  var grpIdx = firstCol(colMap, ["_atom_site.group_PDB"]);
-                  var atmIdx = firstCol(colMap, ["_atom_site.label_atom_id", "_atom_site.auth_atom_id"]);
-                  var rsnIdx = firstCol(colMap, ["_atom_site.label_comp_id", "_atom_site.auth_comp_id"]);
-                  var chnIdx = firstCol(colMap, ["_atom_site.auth_asym_id", "_atom_site.label_asym_id"]);
-                  var lblSeqIdx = firstCol(colMap, ["_atom_site.label_seq_id"]);
-                  var authSeqIdx = firstCol(colMap, ["_atom_site.auth_seq_id"]);
-                  var xIdx = firstCol(colMap, ["_atom_site.Cartn_x"]);
-                  var yIdx = firstCol(colMap, ["_atom_site.Cartn_y"]);
-                  var zIdx = firstCol(colMap, ["_atom_site.Cartn_z"]);
-                  var bIdx = firstCol(colMap, ["_atom_site.B_iso_or_equiv"]);
-                  var altIdx = firstCol(colMap, ["_atom_site.label_alt_id"]);
-                  var modIdx = firstCol(colMap, ["_atom_site.pdbx_PDB_model_num"]);
-                  var elmIdx = firstCol(colMap, ["_atom_site.type_symbol"]);
-
                   var groupVal = grpIdx !== undefined ? toks[grpIdx].toUpperCase() : "ATOM";
                   var modelVal = modIdx !== undefined ? toks[modIdx] : "1";
                   if (firstModelNum === null) { firstModelNum = modelVal; }
@@ -4110,6 +4155,11 @@
                     }
                   }
                 }
+              }
+              if (tokPos === tokLen) {
+                rowTokens.length = 0;
+              } else if (tokPos > 0) {
+                rowTokens = rowTokens.slice(tokPos);
               }
             }
             continue;
@@ -4188,16 +4238,192 @@
         return isCif ? parseCifClientSide(cleanName, text) : parsePdbClientSide(cleanName, text);
       }
 
+      function extractHeaderMetadataClient(filename, rawText) {
+        // Lightweight header + HETATM scan avoiding full ATOM coordinate re-parsing on initial load
+        var cleanName = String(filename || "structure.pdb").split(/[\\/]/).pop() || "structure.pdb";
+        var text = String(rawText || "").replace(/^\uFEFF/, "");
+        var lower = cleanName.toLowerCase();
+        var isCif = /\.(cif|mmcif)$/.test(lower) ||
+          (!/\.(pdb|ent)$/.test(lower) && text.indexOf("_atom_site.") !== -1);
+        var lines = text.split(/\r?\n/);
+        var ligandsByKey = {};
+        var ligandList = [];
+
+        if (!isCif) {
+          var headerClass = "", pdbId = "", method = "", resolution = "";
+          var titleParts = [], molParts = [];
+          var sawModel = false;
+          for (var i = 0; i < lines.length; i++) {
+            var line = lines[i];
+            if (!line) { continue; }
+            var rec6 = line.slice(0, 6);
+            if (rec6 === "ATOM  ") { continue; }
+            if (rec6 === "HEADER") {
+              headerClass = line.slice(10, 50).trim();
+              pdbId = line.slice(62, 66).trim();
+            } else if (rec6 === "TITLE ") {
+              var tChunk = line.slice(10, 80).trim();
+              if (tChunk) { titleParts.push(tChunk); }
+            } else if (rec6 === "COMPND") {
+              var molMatch = /MOLECULE:\s*([^;]+)/i.exec(line.slice(10, 80).trim());
+              if (molMatch) { molParts.push(molMatch[1].trim()); }
+            } else if (rec6 === "EXPDTA") {
+              var eChunk = line.slice(10, 79).trim();
+              if (eChunk) { method = method ? (method + " " + eChunk) : eChunk; }
+            } else if (rec6 === "REMARK" && line.slice(7, 10) === "  2") {
+              var resMatch = /RESOLUTION\.\s+([0-9.]+)\s+ANGSTROM/i.exec(line);
+              if (resMatch) { resolution = resMatch[1] + " A"; }
+            } else if (rec6 === "MODEL ") {
+              if (sawModel) { break; }
+              sawModel = true;
+            } else if (rec6 === "ENDMDL" && sawModel) {
+              break;
+            } else if (rec6 === "HETATM" && line.length >= 54) {
+              var hetResn = line.slice(17, 20).trim().toUpperCase();
+              if (!WATER_RESN[hetResn]) {
+                var hetChain = line.slice(21, 22).trim() || "A";
+                var hetResi = parseInt(line.slice(22, 26).trim(), 10);
+                if (!isNaN(hetResi)) {
+                  var lk = hetChain + ":" + hetResi + ":" + hetResn;
+                  if (!ligandsByKey[lk]) {
+                    ligandsByKey[lk] = { resn: hetResn, chain: hetChain, res: hetResi, atoms: 0 };
+                    ligandList.push(ligandsByKey[lk]);
+                  }
+                  ligandsByKey[lk].atoms += 1;
+                }
+              }
+            }
+          }
+          var fullTitle = titleParts.join(" ").replace(/\s+/g, " ").trim() || molParts.join("; ").trim() || headerClass || cleanName;
+          return {
+            pdb_id: pdbId,
+            title: fullTitle,
+            header_class: headerClass,
+            method: method || "Coordinate Model",
+            resolution: resolution,
+            ligands: ligandList
+          };
+        }
+
+        var entryId = "", structTitle = "", cifMethod = "", cifResolution = "";
+        var nLines = lines.length;
+        var j = 0;
+        while (j < nLines) {
+          var stripped = lines[j].trim();
+          if (!stripped || stripped.charAt(0) === "#") { j++; continue; }
+          if (stripped.indexOf("data_") === 0 && !entryId) {
+            entryId = stripped.slice(5).trim();
+          } else if (stripped.indexOf("_struct.title") === 0) {
+            var tToks = tokenizeCifLine(stripped);
+            if (tToks.length >= 2) { structTitle = tToks.slice(1).join(" "); }
+            else if (j + 1 < nLines && lines[j + 1].trim().charAt(0) === ";") {
+              var semi = [lines[j + 1].trim().slice(1)];
+              j += 2;
+              while (j < nLines && lines[j].trim().charAt(0) !== ";") {
+                semi.push(lines[j].trim());
+                j++;
+              }
+              structTitle = semi.join(" ").trim();
+            }
+          } else if (stripped.indexOf("_exptl.method") === 0) {
+            var mToks = tokenizeCifLine(stripped);
+            if (mToks.length >= 2) { cifMethod = mToks.slice(1).join(" "); }
+          } else if (stripped.indexOf("_refine.ls_d_res_high") === 0 || stripped.indexOf("_em_3d_reconstruction.resolution") === 0) {
+            var rToks = tokenizeCifLine(stripped);
+            if (rToks.length >= 2 && rToks[1] !== "." && rToks[1] !== "?") {
+              cifResolution = rToks[1] + " A";
+            }
+          } else if (stripped === "loop_") {
+            j++;
+            var hdrs = [];
+            while (j < nLines) {
+              var hl = lines[j].trim();
+              if (!hl || hl.charAt(0) === "#") { j++; continue; }
+              if (hl.charAt(0) === "_") { hdrs.push(hl.split(/\s+/)[0]); j++; }
+              else { break; }
+            }
+            var isAtomSite = hdrs.some(function (h) { return h.indexOf("_atom_site.") === 0; });
+            if (isAtomSite && hdrs.length) {
+              var cmap = {};
+              hdrs.forEach(function (h, idx) { cmap[h] = idx; });
+              var gIdx = cmap["_atom_site.group_PDB"];
+              var rIdx = cmap["_atom_site.label_comp_id"] !== undefined ? cmap["_atom_site.label_comp_id"] : cmap["_atom_site.auth_comp_id"];
+              var cIdx = cmap["_atom_site.auth_asym_id"] !== undefined ? cmap["_atom_site.auth_asym_id"] : cmap["_atom_site.label_asym_id"];
+              var lsIdx = cmap["_atom_site.label_seq_id"];
+              var asIdx = cmap["_atom_site.auth_seq_id"];
+              var mdIdx = cmap["_atom_site.pdbx_PDB_model_num"];
+              var firstMod = null;
+              var hetToks = [];
+              var nHdrs = hdrs.length;
+              while (j < nLines) {
+                if (lines[j].charAt(0) === ";") {
+                  var sc = [lines[j].slice(1)];
+                  j++;
+                  while (j < nLines && lines[j].charAt(0) !== ";") { sc.push(lines[j]); j++; }
+                  if (j < nLines) { j++; }
+                  if (hetToks.length) { hetToks.push(sc.join("\n").trim()); }
+                } else {
+                  var dl = lines[j].trim();
+                  if (!dl || dl.charAt(0) === "#") { j++; continue; }
+                  if (dl === "loop_" || dl.charAt(0) === "_" || dl.indexOf("data_") === 0) { break; }
+                  j++;
+                  if (gIdx === 0 && !hetToks.length && dl.indexOf("HETATM") !== 0) { continue; }
+                  var lineTks = tokenizeCifLine(dl);
+                  if (!hetToks.length && lineTks.length === nHdrs) {
+                    hetToks = lineTks;
+                  } else {
+                    for (var lt = 0; lt < lineTks.length; lt++) { hetToks.push(lineTks[lt]); }
+                  }
+                }
+                while (hetToks.length >= nHdrs) {
+                  var tks = hetToks.length === nHdrs ? hetToks : hetToks.slice(0, nHdrs);
+                  hetToks = hetToks.length === nHdrs ? [] : hetToks.slice(nHdrs);
+                  var gv = gIdx !== undefined ? tks[gIdx].toUpperCase() : "ATOM";
+                  var mv = mdIdx !== undefined ? tks[mdIdx] : "1";
+                  if (firstMod === null) { firstMod = mv; }
+                  if (gv !== "HETATM" || mv !== firstMod) { continue; }
+                  var rn = (rIdx !== undefined && tks[rIdx] !== "." && tks[rIdx] !== "?") ? tks[rIdx].toUpperCase() : "UNK";
+                  if (WATER_RESN[rn]) { continue; }
+                  var ch = (cIdx !== undefined && tks[cIdx] !== "." && tks[cIdx] !== "?") ? tks[cIdx] : "A";
+                  var rsqTok = (lsIdx !== undefined && tks[lsIdx] !== "." && tks[lsIdx] !== "?")
+                    ? tks[lsIdx]
+                    : (asIdx !== undefined ? tks[asIdx] : "");
+                  var rsq = parseInt(rsqTok, 10);
+                  if (!isNaN(rsq)) {
+                    var clk = ch + ":" + rsq + ":" + rn;
+                    if (!ligandsByKey[clk]) {
+                      ligandsByKey[clk] = { resn: rn, chain: ch, res: rsq, atoms: 0 };
+                      ligandList.push(ligandsByKey[clk]);
+                    }
+                    ligandsByKey[clk].atoms += 1;
+                  }
+                }
+              }
+            }
+            continue;
+          }
+          j++;
+        }
+        return {
+          pdb_id: entryId,
+          title: structTitle || entryId || cleanName,
+          header_class: "",
+          method: cifMethod || "mmCIF Coordinate Model",
+          resolution: cifResolution,
+          ligands: ligandList
+        };
+      }
+
       function ensureStructureMetadata(q) {
         if (!q || q.meta_extracted || !q.raw_coordinates) { return; }
         try {
-          var parsed = parseStructureClientSide(q.filename || "query.pdb", q.raw_coordinates);
-          q.pdb_id = parsed.pdb_id;
-          q.title = parsed.title;
-          q.header_class = parsed.header_class;
-          q.method = parsed.method;
-          q.resolution = parsed.resolution;
-          q.ligands = parsed.ligands;
+          var meta = extractHeaderMetadataClient(q.filename || "query.pdb", q.raw_coordinates);
+          q.pdb_id = meta.pdb_id;
+          q.title = meta.title;
+          q.header_class = meta.header_class;
+          q.method = meta.method;
+          q.resolution = meta.resolution;
+          q.ligands = meta.ligands;
           q.meta_extracted = true;
         } catch (_e) {
           q.meta_extracted = true;
@@ -4404,12 +4630,6 @@
         });
       }
 
-      var _baseHighlightResidueRange = window.highlightResidueRange;
-      window.highlightResidueRange = function (qStart, qEnd, targetLabel, fromProfile, chainId) {
-        _baseHighlightResidueRange(qStart, qEnd, targetLabel, fromProfile, chainId);
-        updateSeqHighlightSelection();
-      };
-
       function renderStructureDetails() {
         var q = DASHBOARD_DATA.query_structure || {};
         var sd = state.structDetails || computeStructureDetails(q);
@@ -4495,8 +4715,7 @@
             seqHtml.push(idx % 50 === 0 ? "<br>" : " ");
           }
           if (idx % 50 === 0) {
-            var numStr = String(r.res);
-            while (numStr.length < 4) { numStr = " " + numStr; }
+            var numStr = String(r.res).padStart(4, " ");
             seqHtml.push('<span style="color:var(--text-secondary); user-select:none;">' + esc(numStr) + " </span>");
           }
           var ssName = r.ss === "H" ? "Helix" : (r.ss === "E" ? "Strand" : "Coil");
@@ -4509,26 +4728,6 @@
         }
         seqBox.innerHTML = seqHtml.join("");
         updateSeqHighlightSelection();
-
-        Array.prototype.forEach.call(seqBox.querySelectorAll(".seq-res-char"), function (sp) {
-          bindActivate(sp, function () {
-            var resNum = safeInt(sp.getAttribute("data-res"), 0);
-            var ch = sp.getAttribute("data-chain");
-            var rn = sp.getAttribute("data-resn");
-            window.highlightResidueRange(resNum, resNum, ch + ":" + rn + resNum, false, ch);
-          });
-          sp.addEventListener("mousemove", function (evt) {
-            var ssCode = sp.getAttribute("data-ss");
-            var ssText = ssCode === "H" ? "Alpha-Helix" : (ssCode === "E" ? "Beta-Strand" : "Coil");
-            showTooltip(
-              evt,
-              '<div class="mono"><strong>Chain ' + esc(sp.getAttribute("data-chain")) + " | " +
-              esc(sp.getAttribute("data-resn")) + " " + esc(sp.getAttribute("data-res")) + "</strong></div>" +
-              '<div class="mono" style="color:var(--text-secondary);">' + ssText + " | B/pLDDT: " + esc(sp.getAttribute("data-b")) + "</div>"
-            );
-          });
-          sp.addEventListener("mouseleave", hideTooltip);
-        });
       }
 
       function syncInspectorView() {
@@ -4621,13 +4820,75 @@
         return { url: null, fmt: null };
       }
 
+      function computeCoverageProfileClient(hits, qLen) {
+        var diff = new Array(qLen + 1);
+        for (var i = 0; i <= qLen; i++) { diff[i] = 0; }
+        for (var hIdx = 0; hIdx < hits.length; hIdx++) {
+          var qs = hits[hIdx].q_start;
+          var qe = hits[hIdx].q_end;
+          if (qs >= 1 && qe >= qs) {
+            var sIdx = Math.max(0, qs - 1);
+            var eIdx = Math.min(qLen, qe);
+            if (sIdx < eIdx) {
+              diff[sIdx] += 1;
+              diff[eIdx] -= 1;
+            }
+          }
+        }
+        var covProf = new Array(qLen);
+        var running = 0;
+        for (var p = 0; p < qLen; p++) {
+          running += diff[p];
+          covProf[p] = running;
+        }
+        return covProf;
+      }
+
+      function summarizeDbBreakdownClient(hits) {
+        var dbStats = {};
+        for (var i = 0; i < hits.length; i++) {
+          var h = hits[i];
+          var db = h.database;
+          if (!dbStats[db]) { dbStats[db] = { database: db, count: 0, sumProb: 0 }; }
+          dbStats[db].count += 1;
+          dbStats[db].sumProb += h.prob;
+        }
+        return Object.keys(dbStats).map(function (k) {
+          var d = dbStats[k];
+          return {
+            database: d.database,
+            count: d.count,
+            mean_prob: d.count ? Math.round((d.sumProb / d.count) * 1000) / 1000 : 0
+          };
+        }).sort(function (a, b) {
+          if (b.count !== a.count) { return b.count - a.count; }
+          if (b.mean_prob !== a.mean_prob) { return b.mean_prob - a.mean_prob; }
+          return a.database < b.database ? -1 : (a.database > b.database ? 1 : 0);
+        });
+      }
+
+      function buildSummaryKpisClient(hits, qLen, searchedDbs) {
+        var highConf = 0;
+        var twilight = 0;
+        for (var i = 0; i < hits.length; i++) {
+          if (hits[i].prob >= 0.90) { highConf += 1; }
+          if (hits[i].homology_regime === "Remote Structural Homolog (Twilight Zone)") { twilight += 1; }
+        }
+        return {
+          total_hits: hits.length,
+          databases_searched: searchedDbs,
+          high_confidence_hits: highConf,
+          twilight_zone_hits: twilight,
+          best_hit_accession: hits.length ? hits[0].accession : "None",
+          best_hit_prob: hits.length ? hits[0].prob : 0,
+          best_hit_evalue: hits.length ? hits[0].evalue_display : "N/A",
+          query_len: qLen
+        };
+      }
+
       function sanitizePreNormalizedPayload(rawObj, queryLenFallback) {
         var qLen = Math.max(1, safeInt(rawObj.summary_kpis && rawObj.summary_kpis.query_len, queryLenFallback || 1));
-        var covProf = [];
-        for (var ci = 0; ci < qLen; ci++) { covProf.push(0); }
-
         var rawHits = Array.isArray(rawObj.hits) ? rawObj.hits.slice(0, 300) : [];
-        var dbStats = {};
         var hits = rawHits.map(function (h, idx) {
           var obj = (h && typeof h === "object") ? h : {};
           var prob = Math.max(0, Math.min(1, safeNum(obj.prob, 0)));
@@ -4645,15 +4906,6 @@
           var regime = Object.prototype.hasOwnProperty.call(ALLOWED_REGIMES, obj.homology_regime)
             ? obj.homology_regime
             : classifyHomologyRegime(prob, seqPct, qCov);
-
-          if (qStart >= 1 && qEnd >= qStart) {
-            for (var rPos = qStart; rPos <= Math.min(qLen, qEnd); rPos++) {
-              covProf[rPos - 1] += 1;
-            }
-          }
-          if (!dbStats[db]) { dbStats[db] = { database: db, count: 0, sumProb: 0 }; }
-          dbStats[db].count += 1;
-          dbStats[db].sumProb += prob;
 
           var safeUrl = isSafeHttpsUrl(obj.target_structure_url, ALLOWED_TARGET_HOSTS)
             ? obj.target_structure_url
@@ -4691,10 +4943,8 @@
           };
         });
 
-        var dbBreakdown = Object.keys(dbStats).map(function (k) {
-          var d = dbStats[k];
-          return { database: d.database, count: d.count, mean_prob: d.count ? (d.sumProb / d.count) : 0 };
-        }).sort(function (a, b) { return b.count - a.count; });
+        var covProf = computeCoverageProfileClient(hits, qLen);
+        var dbBreakdown = summarizeDbBreakdownClient(hits);
 
         var rawClusters = Array.isArray(rawObj.functional_clusters) ? rawObj.functional_clusters.slice(0, 12) : [];
         var funcClusters = rawClusters.filter(function (c) { return c && typeof c === "object"; }).map(function (c) {
@@ -4706,8 +4956,6 @@
           };
         });
 
-        var highConf = hits.filter(function (h) { return h.prob >= 0.90; }).length;
-        var twilight = hits.filter(function (h) { return h.homology_regime === "Remote Structural Homolog (Twilight Zone)"; }).length;
         var searchedDbs = Array.isArray(rawObj.summary_kpis && rawObj.summary_kpis.databases_searched)
           ? rawObj.summary_kpis.databases_searched.map(String).filter(Boolean)
           : dbBreakdown.map(function (d) { return d.database; });
@@ -4716,16 +4964,7 @@
           coverage_profile: covProf,
           database_breakdown: dbBreakdown,
           functional_clusters: funcClusters,
-          summary_kpis: {
-            total_hits: hits.length,
-            databases_searched: searchedDbs,
-            high_confidence_hits: highConf,
-            twilight_zone_hits: twilight,
-            best_hit_accession: hits.length ? hits[0].accession : "None",
-            best_hit_prob: hits.length ? hits[0].prob : 0,
-            best_hit_evalue: hits.length ? hits[0].evalue_display : "N/A",
-            query_len: qLen
-          }
+          summary_kpis: buildSummaryKpisClient(hits, qLen, searchedDbs)
         };
       }
 
@@ -4778,10 +5017,6 @@
           if (ql > inferredQLen) { inferredQLen = ql; }
         });
         var qLen = Math.max(1, inferredQLen);
-        var covProf = [];
-        for (var ci = 0; ci < qLen; ci++) { covProf.push(0); }
-
-        var dbStats = {};
         var kwStats = {};
         var hits = capped.map(function (item, idx) {
           var h = item.hit;
@@ -4838,18 +5073,9 @@
             : 0.0;
           var qCov = Math.round(qCovRaw * 100) / 100;
 
-          if (qStart >= 1 && qEnd >= qStart) {
-            for (var rPos = qStart; rPos <= Math.min(qLen, qEnd); rPos++) {
-              covProf[rPos - 1] += 1;
-            }
-          }
-
           var regime = classifyHomologyRegime(prob, seqPct, qCov);
           var urlInfo = inferTargetUrlClient(acc, db, rawTarget);
 
-          if (!dbStats[db]) { dbStats[db] = { database: db, count: 0, sumProb: 0 }; }
-          dbStats[db].count += 1;
-          dbStats[db].sumProb += prob;
           if (!searchedDbSet[db]) {
             searchedDbSet[db] = true;
             searchedDbs.push(db);
@@ -4901,59 +5127,61 @@
           };
         });
 
-        var dbBreakdown = Object.keys(dbStats).map(function (k) {
-          var d = dbStats[k];
-          return { database: d.database, count: d.count, mean_prob: d.count ? Math.round((d.sumProb / d.count) * 1000) / 1000 : 0 };
-        }).sort(function (a, b) {
-          if (b.count !== a.count) { return b.count - a.count; }
-          if (b.mean_prob !== a.mean_prob) { return b.mean_prob - a.mean_prob; }
-          return a.database < b.database ? -1 : (a.database > b.database ? 1 : 0);
-        });
+        var covProf = computeCoverageProfileClient(hits, qLen);
+        var dbBreakdown = summarizeDbBreakdownClient(hits);
 
         var funcClusters = Object.keys(kwStats).map(function (k) {
           var c = kwStats[k];
           return { label: c.label, count: c.count, mean_prob: c.count ? Math.round((c.sumProb / c.count) * 1000) / 1000 : 0 };
         }).sort(function (a, b) { return b.count - a.count; });
 
-        var highConf = hits.filter(function (h) { return h.prob >= 0.90; }).length;
-        var twilight = hits.filter(function (h) { return h.homology_regime === "Remote Structural Homolog (Twilight Zone)"; }).length;
-
         return {
           hits: hits,
           coverage_profile: covProf,
           database_breakdown: dbBreakdown,
           functional_clusters: funcClusters,
-          summary_kpis: {
-            total_hits: hits.length,
-            databases_searched: searchedDbs,
-            high_confidence_hits: highConf,
-            twilight_zone_hits: twilight,
-            best_hit_accession: hits.length ? hits[0].accession : "None",
-            best_hit_prob: hits.length ? hits[0].prob : 0,
-            best_hit_evalue: hits.length ? hits[0].evalue_display : "N/A",
-            query_len: qLen
-          }
+          summary_kpis: buildSummaryKpisClient(hits, qLen, searchedDbs)
         };
       }
 
-      function resetSessionUiControls() {
-        state.selectedRank = null;
-        state.highlightRange = null;
-        state.hoverResidueText = "";
+      function resetFilterControls() {
         state.searchQuery = "";
         state.dbFilter = "ALL";
         state.regimeFilter = "ALL";
         state.minProb = 0;
         state.minQCov = 0;
         document.getElementById("filter-search").value = "";
+        var dbSel = document.getElementById("filter-database");
+        if (dbSel) { dbSel.value = "ALL"; }
         document.getElementById("filter-regime").value = "ALL";
         document.getElementById("filter-min-prob").value = "0";
         document.getElementById("lbl-min-prob").textContent = "0.00";
         document.getElementById("filter-min-qcov").value = "0";
         document.getElementById("lbl-min-qcov").textContent = "0%";
+      }
+
+      function resetSessionUiControls() {
+        state.selectedRank = null;
+        state.highlightRange = null;
+        state.hoverResidueText = "";
+        resetFilterControls();
         document.getElementById("btn-load-target-3d").style.display = "none";
         document.getElementById("target-overlay-status").textContent = "";
         document.getElementById("viewer-selection-status").textContent = formatStatusReadout();
+      }
+
+      function renderSessionViews(opts) {
+        var o = opts || {};
+        if (o.rebuildScene) { rebuildMolecularScene(); }
+        syncInspectorView();
+        renderHeaderAndKPIs();
+        populateDbSelect();
+        if (o.reloadModel) { reloadViewerModel(); }
+        else if (o.refreshStyle) { refresh3DStyle(); }
+        renderDepthHistogram();
+        if (o.renderDetails) { renderStructureDetails(); }
+        else if (o.updateSeq) { updateSeqHighlightSelection(); }
+        refreshAll();
       }
 
       window.loadStructureFromText = function (filename, rawText) {
@@ -4988,13 +5216,7 @@
           document.getElementById("select-color").value = "ss";
         }
 
-        syncInspectorView();
-        renderHeaderAndKPIs();
-        populateDbSelect();
-        reloadViewerModel();
-        renderDepthHistogram();
-        renderStructureDetails();
-        refreshAll();
+        renderSessionViews({ reloadModel: true, renderDetails: true });
         setLoadStatus(
           "Loaded " + qStruct.filename + " (" + qStruct.residue_count + " aa, " + qStruct.atom_count + " atoms)",
           false
@@ -5023,14 +5245,7 @@
         state.inspectorMode = DASHBOARD_DATA.hits.length ? "alignments" : "structure";
         state.profileMetric = DASHBOARD_DATA.hits.length ? "depth" : "bfactor";
 
-        rebuildMolecularScene();
-        syncInspectorView();
-        renderHeaderAndKPIs();
-        populateDbSelect();
-        refresh3DStyle();
-        renderDepthHistogram();
-        updateSeqHighlightSelection();
-        refreshAll();
+        renderSessionViews({ rebuildScene: true, refreshStyle: true, updateSeq: true });
         setLoadStatus(
           "Attached " + DASHBOARD_DATA.hits.length + " alignments from " + (filename || "JSON"),
           false
@@ -5047,13 +5262,7 @@
         state.profileMetric = hasHits ? "depth" : "bfactor";
         state.structDetails = computeStructureDetails(DASHBOARD_DATA.query_structure);
 
-        syncInspectorView();
-        renderHeaderAndKPIs();
-        populateDbSelect();
-        reloadViewerModel();
-        renderDepthHistogram();
-        renderStructureDetails();
-        refreshAll();
+        renderSessionViews({ reloadModel: true, renderDetails: true });
         setLoadStatus("Restored default session", false);
       }
 
@@ -5175,7 +5384,7 @@
         var filtered = getFilteredHits();
         renderDistributions();
         renderAlignmentTracks(filtered);
-        renderScatterPlot();
+        renderScatterPlot(filtered);
         renderTableRows(filtered);
       }
 
@@ -5244,9 +5453,95 @@
         return true;
       }
 
+      function bindDelegatedHitViews() {
+        function onActivateDelegated(container, selector, handler) {
+          if (!container) { return; }
+          container.addEventListener("click", function (e) {
+            var el = e.target && e.target.closest ? e.target.closest(selector) : null;
+            if (el && container.contains(el)) { handler(el, e); }
+          });
+          container.addEventListener("keydown", function (e) {
+            if (e.key !== "Enter" && e.key !== " ") { return; }
+            var el = e.target && e.target.closest ? e.target.closest(selector) : null;
+            if (el && container.contains(el)) {
+              e.preventDefault();
+              handler(el, e);
+            }
+          });
+        }
+
+        var tracksBox = document.getElementById("tracks-container");
+        onActivateDelegated(tracksBox, ".track-line", function (el) {
+          selectHit(safeInt(el.getAttribute("data-rank"), 0));
+        });
+        if (tracksBox) {
+          tracksBox.addEventListener("mousemove", function (evt) {
+            var el = evt.target && evt.target.closest ? evt.target.closest(".track-line") : null;
+            var hit = el ? getHitByRank(safeInt(el.getAttribute("data-rank"), 0)) : null;
+            if (!hit) { hideTooltip(); return; }
+            showTooltip(
+              evt,
+              '<div class="mono"><strong>#' + safeInt(hit.rank, 0) + " " + esc(hit.accession) + "</strong> [" + esc(hit.database) + "]</div>" +
+              "<div>" + esc(hit.description) + "</div>" +
+              '<div class="mono" style="margin-top:3px; color:var(--text-secondary);">Q:' + safeInt(hit.q_start, 0) + "-" + safeInt(hit.q_end, 0) +
+              " (" + esc(hit.q_cov_display) + ") | P:" + esc(hit.prob_display) + " | ID:" + esc(hit.seq_identity_display) + "</div>"
+            );
+          });
+          tracksBox.addEventListener("mouseleave", hideTooltip);
+        }
+
+        var scatterSvg = document.getElementById("scatter-svg");
+        onActivateDelegated(scatterSvg, ".scatter-node", function (node) {
+          selectHit(safeInt(node.getAttribute("data-rank"), 0));
+        });
+        if (scatterSvg) {
+          scatterSvg.addEventListener("mousemove", function (evt) {
+            var node = evt.target && evt.target.closest ? evt.target.closest(".scatter-node") : null;
+            var hit = node ? getHitByRank(safeInt(node.getAttribute("data-rank"), 0)) : null;
+            if (!hit) { hideTooltip(); return; }
+            showTooltip(
+              evt,
+              '<div class="mono"><strong>#' + safeInt(hit.rank, 0) + " " + esc(hit.accession) + "</strong></div>" +
+              "<div>" + esc(hit.description) + "</div>" +
+              '<div class="mono" style="margin-top:3px; color:var(--text-secondary);">Prob ' + esc(hit.prob_display) +
+              " | E " + esc(hit.evalue_display) + " | Seq ID " + esc(hit.seq_identity_display) + " | Len " + safeInt(hit.aln_len, 0) + "</div>"
+            );
+          });
+          scatterSvg.addEventListener("mouseleave", hideTooltip);
+        }
+
+        onActivateDelegated(document.getElementById("hits-tbody"), "tr[data-rank]", function (tr) {
+          selectHit(safeInt(tr.getAttribute("data-rank"), 0));
+        });
+
+        var seqBox = document.getElementById("struct-seq-box");
+        onActivateDelegated(seqBox, ".seq-res-char", function (sp) {
+          var resNum = safeInt(sp.getAttribute("data-res"), 0);
+          var ch = sp.getAttribute("data-chain");
+          var rn = sp.getAttribute("data-resn");
+          window.highlightResidueRange(resNum, resNum, ch + ":" + rn + resNum, false, ch);
+        });
+        if (seqBox) {
+          seqBox.addEventListener("mousemove", function (evt) {
+            var sp = evt.target && evt.target.closest ? evt.target.closest(".seq-res-char") : null;
+            if (!sp) { hideTooltip(); return; }
+            var ssCode = sp.getAttribute("data-ss");
+            var ssText = ssCode === "H" ? "Alpha-Helix" : (ssCode === "E" ? "Beta-Strand" : "Coil");
+            showTooltip(
+              evt,
+              '<div class="mono"><strong>Chain ' + esc(sp.getAttribute("data-chain")) + " | " +
+              esc(sp.getAttribute("data-resn")) + " " + esc(sp.getAttribute("data-res")) + "</strong></div>" +
+              '<div class="mono" style="color:var(--text-secondary);">' + ssText + " | B/pLDDT: " + esc(sp.getAttribute("data-b")) + "</div>"
+            );
+          });
+          seqBox.addEventListener("mouseleave", hideTooltip);
+        }
+      }
+
       /* ---------------- Interactive Controls & Live SSE ---------------- */
       function bindUI() {
         bindConsentModal();
+        bindDelegatedHitViews();
         var pdbInput = document.getElementById("input-pdb-file");
         var jsonInput = document.getElementById("input-json-file");
 
@@ -5337,6 +5632,12 @@
         window.clearResidueHighlight = clearHighlightSelection;
 
         var profileKeyboardIdx = 0;
+        function highlightProfileIndex(trace, idx) {
+          var wStart = trace[Math.max(0, idx - 2)].res;
+          var wEnd = trace[Math.min(trace.length - 1, idx + 2)].res;
+          window.highlightResidueRange(wStart, wEnd, "Profile window around Res " + trace[idx].res, true);
+        }
+
         var depthSvg = document.getElementById("depth-svg");
         depthSvg.addEventListener("click", function (e) {
           var svg = e.currentTarget;
@@ -5365,11 +5666,9 @@
             clearHighlightSelection();
             return;
           }
-          var wStart = trace[Math.max(0, idx - 2)].res;
-          var wEnd = trace[Math.min(trace.length - 1, idx + 2)].res;
           var hadSelectedRank = state.selectedRank !== null;
           state.selectedRank = null;
-          window.highlightResidueRange(wStart, wEnd, "Profile window around Res " + centerRes, true);
+          highlightProfileIndex(trace, idx);
           if (hadSelectedRank) {
             document.getElementById("btn-load-target-3d").style.display = "none";
             refreshAll();
@@ -5385,17 +5684,13 @@
             profileKeyboardIdx = e.key === "ArrowRight"
               ? Math.min(trace.length - 1, profileKeyboardIdx + step)
               : Math.max(0, profileKeyboardIdx - step);
-            var wStart = trace[Math.max(0, profileKeyboardIdx - 2)].res;
-            var wEnd = trace[Math.min(trace.length - 1, profileKeyboardIdx + 2)].res;
-            window.highlightResidueRange(wStart, wEnd, "Profile window around Res " + trace[profileKeyboardIdx].res, true);
+            highlightProfileIndex(trace, profileKeyboardIdx);
           } else if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
             if (state.highlightRange && state.highlightRange.fromProfile) {
               clearHighlightSelection();
             } else {
-              var s = trace[Math.max(0, profileKeyboardIdx - 2)].res;
-              var en = trace[Math.min(trace.length - 1, profileKeyboardIdx + 2)].res;
-              window.highlightResidueRange(s, en, "Profile window around Res " + trace[profileKeyboardIdx].res, true);
+              highlightProfileIndex(trace, profileKeyboardIdx);
             }
           }
         });
@@ -5414,7 +5709,7 @@
             else if (e.key === "-" || e.key === "_") { e.preventDefault(); state.zoom3D = Math.max(0.45, state.zoom3D * 0.89); drawFallback3D(); }
             else if (e.key === "0") {
               e.preventDefault();
-              state.rotX = -0.42; state.rotY = 0.58; state.panX = 0; state.panY = 0; state.zoom3D = 1.05;
+              resetCameraState();
               drawFallback3D();
             }
           });
@@ -5452,20 +5747,11 @@
           if (!state.useFallback3D && state.viewer3D) {
             state.viewer3D.spin(state.spinning ? "y" : false);
           }
+          syncFallbackSpinLoop();
         });
-        setInterval(function () {
-          if (state.spinning && state.useFallback3D) {
-            state.rotY += 0.028;
-            drawFallback3D();
-          }
-        }, 33);
 
         document.getElementById("btn-reset-camera").addEventListener("click", function () {
-          state.rotX = -0.42;
-          state.rotY = 0.58;
-          state.panX = 0;
-          state.panY = 0;
-          state.zoom3D = 1.05;
+          resetCameraState();
           if (!state.useFallback3D && state.viewer3D) {
             state.viewer3D.zoomTo();
             state.viewer3D.render();
@@ -5550,18 +5836,7 @@
           refreshAll();
         });
         document.getElementById("btn-reset-filters").addEventListener("click", function () {
-          state.searchQuery = "";
-          state.dbFilter = "ALL";
-          state.regimeFilter = "ALL";
-          state.minProb = 0;
-          state.minQCov = 0;
-          document.getElementById("filter-search").value = "";
-          document.getElementById("filter-database").value = "ALL";
-          document.getElementById("filter-regime").value = "ALL";
-          document.getElementById("filter-min-prob").value = "0";
-          document.getElementById("lbl-min-prob").textContent = "0.00";
-          document.getElementById("filter-min-qcov").value = "0";
-          document.getElementById("lbl-min-qcov").textContent = "0%";
+          resetFilterControls();
           refreshAll();
         });
 
@@ -5588,16 +5863,16 @@
             sse.addEventListener("dashboard_update", function (evt) {
               try {
                 var parsed = JSON.parse(evt.data);
+                var prevStruct = DASHBOARD_DATA.query_structure;
                 if (!applySanitizedDashboardUpdate(parsed)) { return; }
                 state.structDetails = computeStructureDetails(DASHBOARD_DATA.query_structure);
-                rebuildMolecularScene();
-                syncInspectorView();
-                renderHeaderAndKPIs();
-                populateDbSelect();
-                refresh3DStyle();
-                renderDepthHistogram();
-                renderStructureDetails();
-                refreshAll();
+                var structChanged = DASHBOARD_DATA.query_structure !== prevStruct;
+                renderSessionViews({
+                  reloadModel: structChanged,
+                  rebuildScene: !structChanged,
+                  refreshStyle: !structChanged,
+                  renderDetails: true
+                });
               } catch (_err) {}
             });
           } catch (_err) {}

@@ -44,6 +44,7 @@ import visualize_alignments  # noqa: E402
 import visualize_structure  # noqa: E402
 
 LOGGER = logging.getLogger(__name__)
+DEFAULT_TEMPLATE_PATH = _SKILL_ROOT / "assets" / "dashboard_template.html"
 
 _APP_SCRIPT_RE = re.compile(
     r'<script\s+id="foldseek-dashboard-app"[^>]*>(.*?)</script>',
@@ -103,10 +104,23 @@ def detect_host_system_theme() -> str:
     return "light"
 
 
+def _resolve_results_json(results_data: dict[str, Any] | str | Path | None) -> dict[str, Any]:
+    if results_data is None:
+        return {"results": []}
+    if isinstance(results_data, (str, Path)):
+        return visualize_alignments.load_results_json(results_data)
+    if isinstance(results_data, dict):
+        return results_data
+    raise ValueError("results_data must be a dict, path to a JSON file, or None.")
+
+
 def build_dashboard_payload(
     input_structure: str | Path,
     results_data: dict[str, Any] | str | Path | None = None,
     title: str | None = None,
+    *,
+    query_meta: dict[str, Any] | None = None,
+    analytics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble and validate the normalized dashboard payload dictionary.
 
@@ -114,52 +128,38 @@ def build_dashboard_payload(
         input_structure: Path to the query `.pdb`, `.cif`, or `.mmcif` coordinate file.
         results_data: Optional parsed Foldseek JSON dictionary or path to `.json` file.
         title: Optional custom dashboard title.
+        query_meta: Optional pre-parsed structure metadata from `visualize_structure`.
+        analytics: Optional pre-computed alignment analytics from `visualize_alignments`.
 
     Returns:
         Normalized payload dictionary conforming to `assets/dashboard_payload_schema.json`.
     """
-    query_meta = visualize_structure.parse_structure_metadata(input_structure)
-
-    if results_data is None:
-        raw_json: dict[str, Any] = {"results": []}
-    elif isinstance(results_data, (str, Path)):
-        res_path = Path(results_data)
-        if not res_path.is_file():
-            raise FileNotFoundError(
-                f"Foldseek JSON results file not found at '{results_data}'."
-            )
-        loaded = json.loads(res_path.read_text(encoding="utf-8-sig"))
-        if not isinstance(loaded, dict):
-            raise ValueError(
-                f"Foldseek JSON results file '{results_data}' must contain a JSON object."
-            )
-        raw_json = loaded
-    elif isinstance(results_data, dict):
-        raw_json = results_data
+    resolved_query_meta = (
+        query_meta
+        if query_meta is not None
+        else visualize_structure.parse_structure_metadata(input_structure)
+    )
+    if analytics is not None:
+        resolved_analytics = analytics
     else:
-        raise ValueError("results_data must be a dict, path to a JSON file, or None.")
+        raw_json = _resolve_results_json(results_data)
+        resolved_analytics = visualize_alignments.build_alignment_analytics(
+            raw_json=raw_json,
+            fallback_query_len=resolved_query_meta["residue_count"],
+        )
 
-    analytics = visualize_alignments.build_alignment_analytics(
-        raw_json=raw_json,
-        fallback_query_len=query_meta["residue_count"],
-    )
-
-    resolved_title = (
-        title.strip()
-        if title and title.strip()
-        else "Foldseek Structural Homology"
-    )
+    resolved_title = (title or "").strip() or "Foldseek Structural Homology"
 
     payload: dict[str, Any] = {
         "title": resolved_title,
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "system_theme": detect_host_system_theme(),
-        "query_structure": query_meta,
-        "summary_kpis": analytics["summary_kpis"],
-        "hits": analytics["hits"],
-        "coverage_profile": analytics["coverage_profile"],
-        "database_breakdown": analytics["database_breakdown"],
-        "functional_clusters": analytics["functional_clusters"],
+        "query_structure": resolved_query_meta,
+        "summary_kpis": resolved_analytics["summary_kpis"],
+        "hits": resolved_analytics["hits"],
+        "coverage_profile": resolved_analytics["coverage_profile"],
+        "database_breakdown": resolved_analytics["database_breakdown"],
+        "functional_clusters": resolved_analytics["functional_clusters"],
         "provenance": {
             "citation_text": FOLDSEEK_CITATION_TEXT,
             "foldseek_url": FOLDSEEK_SERVER_URL,
@@ -192,6 +192,9 @@ def build_dashboard(
     output_html: str | Path = "dashboard.html",
     title: str | None = None,
     template_path: Path | None = None,
+    *,
+    query_meta: dict[str, Any] | None = None,
+    analytics: dict[str, Any] | None = None,
 ) -> Path:
     """Compile query coordinates and Foldseek alignments into a standalone HTML5 dashboard.
 
@@ -201,11 +204,13 @@ def build_dashboard(
         output_html: Destination `.html` file path.
         title: Optional custom heading title.
         template_path: Optional override path to `dashboard_template.html`.
+        query_meta: Optional pre-parsed structure metadata to avoid duplicate disk parsing.
+        analytics: Optional pre-computed alignment analytics to avoid duplicate normalization.
 
     Returns:
         Path to the written standalone `.html` dashboard file.
     """
-    tpl_file = template_path or (_SKILL_ROOT / "assets" / "dashboard_template.html")
+    tpl_file = template_path or DEFAULT_TEMPLATE_PATH
     if not tpl_file.is_file():
         raise FileNotFoundError(f"Dashboard HTML template missing at '{tpl_file}'.")
 
@@ -213,6 +218,8 @@ def build_dashboard(
         input_structure=input_structure,
         results_data=results_json,
         title=title,
+        query_meta=query_meta,
+        analytics=analytics,
     )
 
     template_html = tpl_file.read_text(encoding="utf-8")

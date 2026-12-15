@@ -33,7 +33,6 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import json
-import logging
 import math
 import os
 from pathlib import Path
@@ -72,7 +71,7 @@ class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 try:
     from polite_http import HttpError  # type: ignore[import-not-found]
-    from polite_http import http_client  # type: ignore[import-not-found]
+    from polite_http import http_client as _polite_http_client  # type: ignore[import-not-found]
 except ModuleNotFoundError:  # pragma: no cover - fallback for bare system Python without uv
 
     class HttpError(Exception):
@@ -91,7 +90,7 @@ except ModuleNotFoundError:  # pragma: no cover - fallback for bare system Pytho
             self.body = body
             self.url = url
 
-    http_client = None  # type: ignore[assignment]
+    _polite_http_client = None  # type: ignore[assignment]
 
 
 class _FallbackHttpClient:
@@ -145,14 +144,11 @@ class _FallbackHttpClient:
             raise HttpError(f"Network error fetching {url}: {exc}", url=url) from exc
 
 
-if http_client is None:  # pragma: no cover - fallback for bare system Python without uv
-
-    class _FallbackModule:
-        HttpClient = _FallbackHttpClient
-
-    http_client = _FallbackModule()
-
-LOGGER = logging.getLogger(__name__)
+_HttpClient = (
+    _polite_http_client.HttpClient
+    if _polite_http_client is not None
+    else _FallbackHttpClient
+)
 
 FOLDSEEK_API_BASE = "https://search.foldseek.com"
 ALLOWED_DATABASES: list[str] = [
@@ -166,17 +162,17 @@ ALLOWED_DATABASES: list[str] = [
     "bfmd",
     "afdb-proteome",
 ]
-ALLOWED_EXTENSIONS: set[str] = {".pdb", ".cif", ".mmcif"}
-MAX_ALIGNMENT_HITS: int = 300
-DEFAULT_EVALUE: float = 1000.0
+ALLOWED_EXTENSIONS: set[str] = set(visualize_structure.ALLOWED_EXTENSIONS)
+MAX_ALIGNMENT_HITS: int = visualize_alignments.MAX_ALIGNMENT_HITS
+DEFAULT_EVALUE: float = visualize_alignments.DEFAULT_EVALUE
 DEFAULT_DATABASES: str = "pdb100,afdb50"
 
-CLIENT = http_client.HttpClient(FOLDSEEK_API_BASE, qps=1)
+CLIENT = _HttpClient(FOLDSEEK_API_BASE, qps=1)
 
 LICENSE_REL_PATH = Path(".licenses") / "foldseek_structural_search_LICENSE.txt"
 LICENSE_NOTICE_LINE = (
     "Notification: Please review the Foldseek terms of use and licensing at "
-    "https://search.foldseek.com/search and https://github.com/steineggerlab/foldseek "
+    f"{generate_dashboard.FOLDSEEK_SERVER_URL} and {generate_dashboard.FOLDSEEK_GITHUB_URL} "
     "before using structural search results."
 )
 
@@ -242,15 +238,16 @@ def validate_databases(databases_arg: str) -> list[str]:
             f"Allowed databases are: {', '.join(ALLOWED_DATABASES)}"
         )
 
-    # Deduplicate while preserving user order
-    deduped: list[str] = []
-    for db in selected:
-        if db not in deduped:
-            deduped.append(db)
-    return deduped
+    return list(dict.fromkeys(selected))
 
 
 _TICKET_ID_RE = re.compile(r"^[A-Za-z0-9._\-]{1,128}$")
+_MD_NEWLINE_RE = re.compile(r"[\r\n]+")
+
+
+def escape_markdown_cell(value: Any) -> str:
+    """Sanitize a value for safe embedding inside a Markdown table cell."""
+    return _MD_NEWLINE_RE.sub(" ", str(value)).replace("|", "\\|")
 
 
 def _sanitize_header_token(value: str) -> str:
@@ -308,16 +305,40 @@ def load_mock_results(selected_dbs: list[str]) -> dict[str, Any]:
         )
     raw: dict[str, Any] = json.loads(mock_path.read_text(encoding="utf-8"))
     all_groups = raw.get("results", [])
-    if isinstance(all_groups, list) and selected_dbs:
-        filtered_groups = [
-            grp for grp in all_groups if isinstance(grp, dict) and grp.get("db") in selected_dbs
-        ]
-        present = {grp.get("db") for grp in filtered_groups}
-        for db in selected_dbs:
-            if db not in present:
-                filtered_groups.append({"db": db, "alignments": []})
-        return {"query": raw.get("query", {}), "results": filtered_groups}
-    return raw
+    if not isinstance(all_groups, list) or not selected_dbs:
+        return raw
+
+    filtered_groups = [
+        grp for grp in all_groups if isinstance(grp, dict) and grp.get("db") in selected_dbs
+    ]
+    present = {grp.get("db") for grp in filtered_groups}
+    for db in selected_dbs:
+        if db not in present:
+            filtered_groups.append({"db": db, "alignments": []})
+    return {"query": raw.get("query", {}), "results": filtered_groups}
+
+
+def _resolve_max_poll_seconds(max_poll_secs: float | None) -> float:
+    if max_poll_secs is not None:
+        source_label = "max_poll_secs"
+        raw_val: Any = max_poll_secs
+    elif "FOLDSEEK_MAX_POLL_SECONDS" in os.environ:
+        source_label = "FOLDSEEK_MAX_POLL_SECONDS"
+        raw_val = os.environ["FOLDSEEK_MAX_POLL_SECONDS"].strip()
+    else:
+        return 600.0
+
+    try:
+        effective = float(raw_val)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"Invalid {source_label}={raw_val!r}: expected a positive finite number."
+        ) from exc
+    if not math.isfinite(effective) or effective <= 0:
+        raise ValueError(
+            f"Invalid {source_label} ({effective!r}): must be > 0 and finite."
+        )
+    return effective
 
 
 def submit_and_poll_foldseek(
@@ -331,27 +352,7 @@ def submit_and_poll_foldseek(
 ) -> dict[str, Any]:
     """Submit structure file to Foldseek API in `3diaa` mode, poll ticket, and return JSON."""
     http = client or CLIENT
-    if max_poll_secs is not None:
-        try:
-            effective_max_poll = float(max_poll_secs)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(
-                f"Invalid max_poll_secs={max_poll_secs!r}: expected a positive finite number."
-            ) from exc
-    elif "FOLDSEEK_MAX_POLL_SECONDS" in os.environ:
-        raw_poll = os.environ["FOLDSEEK_MAX_POLL_SECONDS"].strip()
-        try:
-            effective_max_poll = float(raw_poll)
-        except ValueError as exc:
-            raise ValueError(
-                f"Invalid FOLDSEEK_MAX_POLL_SECONDS={raw_poll!r}: expected a positive finite number."
-            ) from exc
-    else:
-        effective_max_poll = 600.0
-    if not math.isfinite(effective_max_poll) or effective_max_poll <= 0:
-        raise ValueError(
-            f"Invalid FOLDSEEK_MAX_POLL_SECONDS ({effective_max_poll!r}): must be > 0 and finite."
-        )
+    effective_max_poll = _resolve_max_poll_seconds(max_poll_secs)
 
     body_bytes, content_type = build_multipart_payload(
         fields={"mode": "3diaa", "database[]": selected_dbs},
@@ -413,16 +414,22 @@ def format_markdown_matches_table(
     raw_json: dict[str, Any],
     max_hits: int = MAX_ALIGNMENT_HITS,
     include_citation: bool = True,
+    *,
+    hits: list[dict[str, Any]] | None = None,
 ) -> str:
     """Format Foldseek JSON payload into the canonical Markdown alignment table."""
-    hits = visualize_alignments.extract_and_normalize_hits(raw_json, max_hits=max_hits)
+    resolved_hits = (
+        hits[: max(0, max_hits)]
+        if hits is not None
+        else visualize_alignments.extract_and_normalize_hits(raw_json, max_hits=max_hits)
+    )
     lines = [
         "### All Structural Matches",
         "| Target ID | Q-Cov | Prob | E-value | Seq Identity | Aln Length |",
         "|---|---|---|---|---|---|",
     ]
-    for hit in hits:
-        safe_target = re.sub(r"[\r\n]+", " ", str(hit["target_id"])).replace("|", "\\|")
+    for hit in resolved_hits:
+        safe_target = escape_markdown_cell(hit["target_id"])
         lines.append(
             f"| {safe_target} | {hit['q_cov_display']} | {hit['prob_display']} | "
             f"{hit['evalue_display']} | {hit['seq_identity_display']} | {hit['aln_len']} |"
@@ -457,7 +464,7 @@ def execute_search(
 
     validated_structure = visualize_structure.validate_structure_file(input_file)
     # Also verify non-zero coordinate records before submitting network requests
-    visualize_structure.parse_structure_metadata(validated_structure)
+    query_meta = visualize_structure.parse_structure_metadata(validated_structure)
     selected_dbs = validate_databases(databases)
 
     ensure_license_notification(workspace_root=workspace_root)
@@ -475,17 +482,27 @@ def execute_search(
     out_json_path.parent.mkdir(parents=True, exist_ok=True)
     out_json_path.write_text(json.dumps(raw_results, indent=2) + "\n", encoding="utf-8")
 
+    precomputed_hits: list[dict[str, Any]] | None = None
     if dashboard_path is not None:
+        analytics = visualize_alignments.build_alignment_analytics(
+            raw_json=raw_results,
+            fallback_query_len=query_meta["residue_count"],
+            max_hits=MAX_ALIGNMENT_HITS,
+        )
+        precomputed_hits = analytics["hits"]
         generate_dashboard.build_dashboard(
             input_structure=validated_structure,
             results_json=raw_results,
             output_html=dashboard_path,
+            query_meta=query_meta,
+            analytics=analytics,
         )
 
     markdown_report = format_markdown_matches_table(
         raw_results,
         max_hits=MAX_ALIGNMENT_HITS,
         include_citation=True,
+        hits=precomputed_hits,
     )
     return (raw_results, markdown_report)
 

@@ -24,12 +24,11 @@
 from __future__ import annotations
 
 import argparse
-from functools import partial
+from functools import lru_cache, partial
 import http.server
 import json
 import os
 from pathlib import Path
-import re
 import sys
 from typing import Any
 
@@ -43,11 +42,6 @@ import visualize_alignments  # noqa: E402
 import visualize_structure  # noqa: E402
 
 
-def _md_cell(value: Any) -> str:
-    """Sanitize a value for safe embedding inside a Markdown table cell."""
-    return re.sub(r"[\r\n]+", " ", str(value)).replace("|", "\\|")
-
-
 def compose_synthesis_markdown(
     query_meta: dict[str, Any],
     analytics: dict[str, Any],
@@ -57,6 +51,7 @@ def compose_synthesis_markdown(
     kpis = analytics["summary_kpis"]
     hits: list[dict[str, Any]] = analytics["hits"]
     clusters: list[dict[str, Any]] = analytics["functional_clusters"]
+    md_cell = search.escape_markdown_cell
 
     lines: list[str] = [
         f"# Foldseek 3D Structural Search Report: `{query_meta['filename']}`",
@@ -65,14 +60,14 @@ def compose_synthesis_markdown(
         "",
         "| Metric | Value |",
         "|---|---|",
-        f"| Query Coordinate File | `{_md_cell(query_meta['filename'])}` (`{_md_cell(query_meta['extension'])}`) |",
-        f"| Detected Chains / Length | {_md_cell(', '.join(query_meta['chains']) or 'A')} ({kpis['query_len']} residues, {query_meta['atom_count']} atoms) |",
+        f"| Query Coordinate File | `{md_cell(query_meta['filename'])}` (`{md_cell(query_meta['extension'])}`) |",
+        f"| Detected Chains / Length | {md_cell(', '.join(query_meta['chains']) or 'A')} ({kpis['query_len']} residues, {query_meta['atom_count']} atoms) |",
         f"| Mean Query B-factor / pLDDT | {query_meta['mean_bfactor']:.2f} (range {query_meta['min_bfactor']:.2f} - {query_meta['max_bfactor']:.2f}) |",
-        f"| Searched Databases | {_md_cell(', '.join(kpis['databases_searched']) or 'N/A')} |",
+        f"| Searched Databases | {md_cell(', '.join(kpis['databases_searched']) or 'N/A')} |",
         f"| Total Structural Hits | {kpis['total_hits']} |",
         f"| High-Confidence Homologs (`Prob >= 0.90`) | {kpis['high_confidence_hits']} |",
         f"| Remote Twilight-Zone Homologs (`Prob >= 0.80`, `Seq ID < 30%`) | {kpis['twilight_zone_hits']} |",
-        f"| Best Hit (`Rank 1`) | `{_md_cell(kpis['best_hit_accession'])}` (E-value `{_md_cell(kpis['best_hit_evalue'])}`) |",
+        f"| Best Hit (`Rank 1`) | `{md_cell(kpis['best_hit_accession'])}` (E-value `{md_cell(kpis['best_hit_evalue'])}`) |",
         "",
         "## 2. Top Structural Homologues",
         "",
@@ -122,7 +117,7 @@ def compose_synthesis_markdown(
         )
         for cl in clusters:
             lines.append(
-                f"| {_md_cell(cl['label'])} | {cl['count']} | {cl['mean_prob']:.3f} | `{_md_cell(cl.get('top_accession', ''))}` |"
+                f"| {md_cell(cl['label'])} | {cl['count']} | {cl['mean_prob']:.3f} | `{md_cell(cl.get('top_accession', ''))}` |"
             )
 
     lines.extend(
@@ -132,6 +127,7 @@ def compose_synthesis_markdown(
                 raw_json,
                 max_hits=search.MAX_ALIGNMENT_HITS,
                 include_citation=True,
+                hits=hits,
             ).rstrip("\n"),
             "",
         ]
@@ -187,6 +183,8 @@ def run_pipeline(
         results_json=raw_results,
         output_html=dashboard_path,
         title=title,
+        query_meta=query_meta,
+        analytics=analytics,
     )
 
     return {
@@ -196,14 +194,16 @@ def run_pipeline(
     }
 
 
-def _build_local_http_csp() -> str:
-    """Build hash-locked HTTP CSP matching the inline dashboard application script."""
-    tpl_path = generate_dashboard._SKILL_ROOT / "assets" / "dashboard_template.html"
-    script_src = (
-        generate_dashboard.compute_app_script_csp_hash(tpl_path.read_text(encoding="utf-8"))
-        if tpl_path.is_file()
-        else "'self'"
+@lru_cache(maxsize=2)
+def _cached_local_http_csp(tpl_path_str: str, mtime_ns: int) -> str:
+    del mtime_ns  # Used only as cache invalidation key when template changes on disk.
+    script_src = generate_dashboard.compute_app_script_csp_hash(
+        Path(tpl_path_str).read_text(encoding="utf-8")
     )
+    return _format_local_http_csp(script_src)
+
+
+def _format_local_http_csp(script_src: str) -> str:
     return (
         "default-src 'none'; "
         f"script-src 'self' {script_src}; "
@@ -218,10 +218,25 @@ def _build_local_http_csp() -> str:
     )
 
 
+def _build_local_http_csp() -> str:
+    """Build hash-locked HTTP CSP matching the inline dashboard application script."""
+    tpl_path = generate_dashboard.DEFAULT_TEMPLATE_PATH
+    try:
+        mtime_ns = tpl_path.stat().st_mtime_ns
+    except OSError:
+        return _format_local_http_csp("'self'")
+    return _cached_local_http_csp(str(tpl_path), mtime_ns)
+
+
 class _HardenedDashboardHandler(http.server.SimpleHTTPRequestHandler):
     """Static file handler emitting defensive security headers and blocking directory listings."""
 
     csp_header: str | None = None
+
+    def __init__(self, *args: Any, csp_header: str | None = None, **kwargs: Any) -> None:
+        if csp_header is not None:
+            self.csp_header = csp_header
+        super().__init__(*args, **kwargs)
 
     def end_headers(self) -> None:
         csp = self.csp_header or _build_local_http_csp()
@@ -247,15 +262,11 @@ class _LocalDashboardServer(http.server.ThreadingHTTPServer):
 
 def _serve_directory(directory: Path, port: int) -> None:
     """Serve the output directory over local HTTP for browser inspection."""
-    if not (1 <= port <= 65535):
-        raise ValueError(f"Invalid HTTP port {port}; expected an integer between 1 and 65535.")
-
-    csp_value = _build_local_http_csp()
-
-    class _ConfiguredHandler(_HardenedDashboardHandler):
-        csp_header = csp_value
-
-    handler = partial(_ConfiguredHandler, directory=str(directory))
+    handler = partial(
+        _HardenedDashboardHandler,
+        directory=str(directory),
+        csp_header=_build_local_http_csp(),
+    )
     with _LocalDashboardServer(("127.0.0.1", port), handler) as httpd:
         print(f"Serving dashboard at http://127.0.0.1:{port}/dashboard.html (Ctrl+C to stop)")
         try:
@@ -358,7 +369,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.serve:
         try:
             _serve_directory(Path(args.output_dir).resolve(), args.port)
-        except (ValueError, OSError) as exc:
+        except OSError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
     return 0

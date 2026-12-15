@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+import itertools
 import json
 import math
 from pathlib import Path
@@ -51,6 +52,8 @@ _BRACKET_ORG_RE = re.compile(r"\[([^\]]+)\]\s*$")
 _PAREN_TRAIL_RE = re.compile(r"\(([^)]+)\)\s*$")
 _CATH_CODE_RE = re.compile(r"\b\d+\.\d+\.\d+\.\d+\b")
 _WORD_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9\-]{2,}")
+_AF_MODEL_SUFFIX_RE = re.compile(r"-model_v\d+(?:\.(?:cif|pdb))?(?:\.gz)?$")
+_STRUCT_EXT_SUFFIX_RE = re.compile(r"\.(?:cif|pdb|ent)(?:\.gz)?$")
 
 _ANNOTATION_STOPWORDS: frozenset[str] = frozenset(
     {
@@ -107,17 +110,30 @@ _ANNOTATION_STOPWORDS: frozenset[str] = frozenset(
 )
 
 
+def load_results_json(path: str | Path) -> dict[str, Any]:
+    """Load and validate a UTF-8 (optionally BOM-prefixed) Foldseek results JSON object."""
+    res_path = Path(path)
+    if not res_path.is_file():
+        raise FileNotFoundError(f"Foldseek JSON results file not found at '{path}'.")
+    loaded = json.loads(res_path.read_text(encoding="utf-8-sig"))
+    if not isinstance(loaded, dict):
+        raise ValueError(
+            f"Foldseek JSON results file '{path}' must contain a JSON object."
+        )
+    return loaded
+
+
 def extract_evalue(hit: dict[str, Any], default: float = DEFAULT_EVALUE) -> float:
     """Extract numeric E-value from a Foldseek hit dictionary."""
     for key in ("eval", "eValue", "evalue"):
-        if key in hit and hit[key] is not None:
-            try:
-                val = float(hit[key])
-                if not math.isfinite(val) or val < 0.0:
-                    return default
-                return val
-            except (TypeError, ValueError):
-                continue
+        raw = hit.get(key)
+        if raw is None:
+            continue
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            continue
+        return val if math.isfinite(val) and val >= 0.0 else default
     return default
 
 
@@ -150,14 +166,49 @@ def compute_query_coverage(hit: dict[str, Any]) -> tuple[float, str]:
     return (0.0, "N/A")
 
 
+def _first_present(hit: dict[str, Any], keys: tuple[str, ...]) -> Any:
+    for key in keys:
+        if key in hit and hit[key] is not None:
+            return hit[key]
+    return None
+
+
+def _nonneg_int(hit: dict[str, Any], *keys: str) -> int:
+    raw = _first_present(hit, keys)
+    if raw is None:
+        return 0
+    try:
+        return max(0, int(raw or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _finite_float(hit: dict[str, Any], *keys: str, default: float = 0.0) -> float:
+    raw = _first_present(hit, keys)
+    if raw is None:
+        return default
+    try:
+        val = float(raw or 0.0)
+    except (TypeError, ValueError):
+        return default
+    return val if math.isfinite(val) else default
+
+
+def _is_literal_one_percent(hit: dict[str, Any]) -> bool:
+    """Distinguish exact 1.0 (100% identity) from 1.0% when mismatch metadata is present."""
+    mismatches = _first_present(hit, ("missmatches", "mismatches"))
+    aln_len = _first_present(hit, ("alnLength", "alnLen", "alnlen"))
+    if mismatches is None or not aln_len:
+        return False
+    try:
+        return int(mismatches) > 0 and int(aln_len) > 10
+    except (TypeError, ValueError):
+        return False
+
+
 def normalize_seq_identity(hit: dict[str, Any]) -> tuple[float, str]:
     """Normalize fractional `[0, 1]` or percentage `[0, 100]` sequence identity."""
-    raw_val: Any = None
-    for key in ("seqId", "seqIdentity", "fident", "pident"):
-        if key in hit and hit[key] is not None:
-            raw_val = hit[key]
-            break
-
+    raw_val = _first_present(hit, ("seqId", "seqIdentity", "fident", "pident"))
     if raw_val is None:
         return (0.0, "0.0%")
 
@@ -169,22 +220,12 @@ def normalize_seq_identity(hit: dict[str, Any]) -> tuple[float, str]:
     if val < 0.0 or not math.isfinite(val):
         return (0.0, "0.0%")
 
-    if val <= 1.0:
-        # Distinguish exact 1.0 (100% identity) from 1.0% when mismatch metadata is present
-        mismatches = hit.get("missmatches", hit.get("mismatches"))
-        aln_len = hit.get("alnLength", hit.get("alnLen", hit.get("alnlen")))
-        if val == 1.0 and mismatches is not None and aln_len:
-            try:
-                if int(mismatches) > 0 and int(aln_len) > 10:
-                    pct = 1.0
-                else:
-                    pct = 100.0
-            except (TypeError, ValueError):
-                pct = 100.0
-        else:
-            pct = val * 100.0
-    else:
+    if val > 1.0:
         pct = min(val, 100.0)
+    elif val == 1.0 and _is_literal_one_percent(hit):
+        pct = 1.0
+    else:
+        pct = val * 100.0
 
     pct_rounded = round(pct, 2)
     return (pct_rounded, f"{pct_rounded:.1f}%")
@@ -216,19 +257,16 @@ def parse_target_annotation(target_id: str) -> tuple[str, str, str]:
     rest = parts[1].strip() if len(parts) > 1 else ""
 
     # Clean common model suffixes in AlphaFold accessions while preserving core ID
-    accession = re.sub(r"-model_v\d+(?:\.(?:cif|pdb))?(?:\.gz)?$", "", raw_acc)
-    accession = re.sub(r"\.(?:cif|pdb|ent)(?:\.gz)?$", "", accession)
+    accession = _AF_MODEL_SUFFIX_RE.sub("", raw_acc)
+    accession = _STRUCT_EXT_SUFFIX_RE.sub("", accession)
 
     organism = ""
-    os_match = _UNIPROT_OS_CAPTURE_RE.search(rest)
-    if os_match:
+    if os_match := _UNIPROT_OS_CAPTURE_RE.search(rest):
         organism = os_match.group(1).strip()
         rest = _UNIPROT_KV_RE.sub("", rest).strip()
-    else:
-        br_match = _BRACKET_ORG_RE.search(rest)
-        if br_match:
-            organism = br_match.group(1).strip()
-            rest = _BRACKET_ORG_RE.sub("", rest).strip()
+    elif br_match := _BRACKET_ORG_RE.search(rest):
+        organism = br_match.group(1).strip()
+        rest = _BRACKET_ORG_RE.sub("", rest).strip()
 
     description = rest if rest else accession
     return (accession, description, organism)
@@ -249,22 +287,18 @@ def flatten_raw_alignments(raw_json: dict[str, Any]) -> list[tuple[str, dict[str
             continue
         db_name = str(group.get("db") or "unknown").strip() or "unknown"
         alignments = group.get("alignments")
-        if not alignments:
-            continue
         if isinstance(alignments, dict):
-            iterable = list(alignments.values())
+            iterable: list[Any] = list(alignments.values())
         elif isinstance(alignments, list):
             iterable = alignments
         else:
             continue
 
         for item in iterable:
-            if isinstance(item, dict):
-                collected.append((db_name, item))
-            elif isinstance(item, list):
-                for sub_item in item:
-                    if isinstance(sub_item, dict):
-                        collected.append((db_name, sub_item))
+            entries = item if isinstance(item, list) else [item]
+            for entry in entries:
+                if isinstance(entry, dict):
+                    collected.append((db_name, entry))
     return collected
 
 
@@ -289,52 +323,21 @@ def extract_and_normalize_hits(
     normalized: list[dict[str, Any]] = []
     for rank_idx, (evalue, _orig_idx, group_db, hit) in enumerate(capped, start=1):
         target_id = str(hit.get("target") or hit.get("tId") or "unknown").strip()
-        database = str(hit.get("db") or group_db or "unknown").strip()
+        database = str(hit.get("db") or "").strip() or group_db
         accession, description, organism = parse_target_annotation(target_id)
 
-        try:
-            prob_raw = float(hit.get("prob", 0.0) or 0.0)
-        except (TypeError, ValueError):
-            prob_raw = 0.0
-        prob = min(max(prob_raw, 0.0), 1.0) if math.isfinite(prob_raw) else 0.0
-
+        prob = min(max(_finite_float(hit, "prob"), 0.0), 1.0)
         q_cov_pct, q_cov_display = compute_query_coverage(hit)
         seq_id_pct, seq_id_display = normalize_seq_identity(hit)
 
-        try:
-            q_len = max(0, int(hit.get("qLen", hit.get("qlen", 0)) or 0))
-        except (TypeError, ValueError):
-            q_len = 0
-        try:
-            q_start = max(0, int(hit.get("qStartPos", 0) or 0))
-        except (TypeError, ValueError):
-            q_start = 0
-        try:
-            q_end = max(0, int(hit.get("qEndPos", 0) or 0))
-        except (TypeError, ValueError):
-            q_end = 0
-
-        try:
-            t_start = max(0, int(hit.get("dbStartPos", hit.get("tStartPos", 0)) or 0))
-            t_end = max(0, int(hit.get("dbEndPos", hit.get("tEndPos", 0)) or 0))
-            t_len = max(0, int(hit.get("dbLen", hit.get("tLen", 0)) or 0))
-        except (TypeError, ValueError):
-            t_start, t_end, t_len = 0, 0, 0
-
-        try:
-            aln_len = max(
-                0,
-                int(hit.get("alnLength", hit.get("alnLen", hit.get("alnlen", 0))) or 0),
-            )
-        except (TypeError, ValueError):
-            aln_len = 0
-
-        try:
-            score = float(hit.get("score", hit.get("bits", 0.0)) or 0.0)
-            if not math.isfinite(score):
-                score = 0.0
-        except (TypeError, ValueError):
-            score = 0.0
+        q_len = _nonneg_int(hit, "qLen", "qlen")
+        q_start = _nonneg_int(hit, "qStartPos")
+        q_end = _nonneg_int(hit, "qEndPos")
+        t_start = _nonneg_int(hit, "dbStartPos", "tStartPos")
+        t_end = _nonneg_int(hit, "dbEndPos", "tEndPos")
+        t_len = _nonneg_int(hit, "dbLen", "tLen")
+        aln_len = _nonneg_int(hit, "alnLength", "alnLen", "alnlen")
+        score = _finite_float(hit, "score", "bits")
 
         neg_log10_eval = round(-math.log10(max(evalue, 1e-300)), 3)
         regime = classify_homology_regime(prob, seq_id_pct, q_cov_pct)
@@ -386,7 +389,7 @@ def compute_residue_coverage_profile(hits: list[dict[str, Any]], q_len: int) -> 
     if q_len <= 0:
         return []
 
-    depth = [0] * q_len
+    diff = [0] * (q_len + 1)
     for hit in hits:
         q_start = int(hit.get("q_start", 0) or 0)
         q_end = int(hit.get("q_end", 0) or 0)
@@ -394,9 +397,11 @@ def compute_residue_coverage_profile(hits: list[dict[str, Any]], q_len: int) -> 
             continue
         start_idx = max(0, q_start - 1)
         end_idx = min(q_len, q_end)
-        for pos in range(start_idx, end_idx):
-            depth[pos] += 1
-    return depth
+        if start_idx < end_idx:
+            diff[start_idx] += 1
+            diff[end_idx] -= 1
+    diff.pop()
+    return list(itertools.accumulate(diff))
 
 
 def summarize_database_breakdown(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -410,7 +415,7 @@ def summarize_database_breakdown(hits: list[dict[str, Any]]) -> list[dict[str, A
         {
             "database": db,
             "count": len(probs),
-            "mean_prob": round(sum(probs) / len(probs), 3) if probs else 0.0,
+            "mean_prob": round(sum(probs) / len(probs), 3),
         }
         for db, probs in grouped.items()
     ]
@@ -431,8 +436,6 @@ def _extract_theme_phrase(description: str, accession: str) -> list[str]:
         lower = tok.lower().strip("-")
         if len(lower) < 3 or lower in _ANNOTATION_STOPWORDS:
             continue
-        if lower.isdigit():
-            continue
         meaningful.append(lower)
 
     candidates: list[str] = []
@@ -440,6 +443,23 @@ def _extract_theme_phrase(description: str, accession: str) -> list[str]:
         candidates.append(f"{meaningful[i]} {meaningful[i + 1]}")
     candidates.extend(meaningful)
     return candidates
+
+
+def _format_cluster_label(phrase: str) -> str:
+    return " ".join(
+        word.upper() if len(word) <= 3 and any(c.isdigit() for c in word) else word.capitalize()
+        for word in phrase.split()
+    )
+
+
+def _make_cluster_entry(label: str, members: list[dict[str, Any]]) -> dict[str, Any]:
+    mean_prob = sum(float(m.get("prob", 0.0)) for m in members) / len(members)
+    return {
+        "label": label,
+        "count": len(members),
+        "mean_prob": round(mean_prob, 3),
+        "top_accession": str(members[0].get("accession") or ""),
+    }
 
 
 def cluster_functional_annotations(
@@ -451,14 +471,11 @@ def cluster_functional_annotations(
         return []
 
     phrase_hits: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    unannotated: list[dict[str, Any]] = []
-
     for hit in hits:
         desc = str(hit.get("description") or "")
         acc = str(hit.get("accession") or "")
         phrases = _extract_theme_phrase(desc, acc)
         if not phrases:
-            unannotated.append(hit)
             continue
         for phrase in set(phrases):
             phrase_hits[phrase].append(hit)
@@ -485,31 +502,11 @@ def cluster_functional_annotations(
             continue
         for member in unassigned_members:
             assigned_ranks.add(member["rank"])
-        probs = [float(m.get("prob", 0.0)) for m in unassigned_members]
-        label = " ".join(
-            word.upper() if len(word) <= 3 and any(c.isdigit() for c in word) else word.capitalize()
-            for word in phrase.split()
-        )
-        clusters.append(
-            {
-                "label": label,
-                "count": len(unassigned_members),
-                "mean_prob": round(sum(probs) / len(probs), 3),
-                "top_accession": str(unassigned_members[0].get("accession") or ""),
-            }
-        )
+        clusters.append(_make_cluster_entry(_format_cluster_label(phrase), unassigned_members))
 
     remaining = [h for h in hits if h["rank"] not in assigned_ranks]
     if remaining and len(clusters) < max_clusters:
-        probs = [float(m.get("prob", 0.0)) for m in remaining]
-        clusters.append(
-            {
-                "label": "Other / Divergent Annotations",
-                "count": len(remaining),
-                "mean_prob": round(sum(probs) / len(probs), 3),
-                "top_accession": str(remaining[0].get("accession") or ""),
-            }
-        )
+        clusters.append(_make_cluster_entry("Other / Divergent Annotations", remaining))
 
     clusters.sort(key=lambda c: (-c["count"], -c["mean_prob"], c["label"]))
     return clusters[:max_clusters]
@@ -530,16 +527,17 @@ def build_alignment_analytics(
     clusters = cluster_functional_annotations(hits)
 
     # Also collect any searched DBs from raw_json["results"] that returned 0 hits
-    searched_dbs: list[str] = []
-    if isinstance(raw_json, dict) and isinstance(raw_json.get("results"), list):
-        for group in raw_json["results"]:
+    searched_db_map: dict[str, None] = {}
+    results = raw_json.get("results") if isinstance(raw_json, dict) else None
+    if isinstance(results, list):
+        for group in results:
             if isinstance(group, dict) and group.get("db"):
                 db_str = str(group["db"]).strip()
-                if db_str and db_str not in searched_dbs:
-                    searched_dbs.append(db_str)
+                if db_str:
+                    searched_db_map[db_str] = None
     for item in db_breakdown:
-        if item["database"] not in searched_dbs:
-            searched_dbs.append(item["database"])
+        searched_db_map[item["database"]] = None
+    searched_dbs = list(searched_db_map)
 
     high_conf = sum(1 for h in hits if h["prob"] >= 0.90)
     twilight = sum(
@@ -578,22 +576,10 @@ def main(argv: list[str] | None = None) -> int:
         print("Error: --output must be a non-empty file path.", file=sys.stderr)
         return 1
 
-    in_path = Path(args.results_json)
-    if not in_path.is_file():
-        print(f"Error: Foldseek results JSON not found at '{args.results_json}'.", file=sys.stderr)
-        return 1
-
     try:
-        raw_data = json.loads(in_path.read_text(encoding="utf-8-sig"))
-    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
-        print(f"Error: Invalid JSON in '{args.results_json}': {exc}", file=sys.stderr)
-        return 1
-
-    if not isinstance(raw_data, dict):
-        print(
-            f"Error: Foldseek results JSON in '{args.results_json}' must be a JSON object.",
-            file=sys.stderr,
-        )
+        raw_data = load_results_json(args.results_json)
+    except (FileNotFoundError, ValueError, json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
         return 1
 
     analytics = build_alignment_analytics(raw_data)
