@@ -163,9 +163,9 @@
     `cov_percentage = min(((qEndPos - qStartPos + 1) / qLen) * 100, 100.0)` when `qLen > 0` and `qEndPos > qStartPos` (formatting as `f"{cov_percentage:.1f}%"`, else `"N/A"`).
 - **FR-08 (Homology Regime Classification)**:
   Each normalized hit is assigned to one of four mutually exclusive regimes in `classify_homology_regime()`:
-  1. `"High-Identity Homolog"`: `prob >= 0.8` and `seq_identity_pct >= 30.0`
-  2. `"Remote Structural Homolog (Twilight Zone)"`: `prob >= 0.8` and `seq_identity_pct < 30.0`
-  3. `"Local / Partial Motif Match"`: `0.5 <= prob < 0.8` (capturing partial domain and local motif alignments)
+  1. `"High-Identity Homolog"`: `prob >= 0.8`, `q_cov_pct >= 50.0`, and `seq_identity_pct >= 30.0`
+  2. `"Remote Structural Homolog (Twilight Zone)"`: `prob >= 0.8`, `q_cov_pct >= 50.0`, and `seq_identity_pct < 30.0`
+  3. `"Local / Partial Motif Match"`: `prob >= 0.5` and (`q_cov_pct < 50.0` or `prob < 0.8`) (capturing partial domain and local motif alignments)
   4. `"Low Confidence"`: `prob < 0.5`
 - **FR-09 (Conservation Depth & Functional Clustering)**:
   - Generate a 1-indexed per-residue coverage depth profile array of length `qLen` where element `i` counts hits spanning query residue `i + 1`.

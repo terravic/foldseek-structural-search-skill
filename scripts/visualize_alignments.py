@@ -112,7 +112,7 @@ _ANNOTATION_STOPWORDS: frozenset[str] = frozenset(
 
 def load_results_json(path: str | Path) -> dict[str, Any]:
     """Load and validate a UTF-8 (optionally BOM-prefixed) Foldseek results JSON object."""
-    res_path = Path(path)
+    res_path = Path(path).expanduser()
     if not res_path.is_file():
         raise FileNotFoundError(f"Foldseek JSON results file not found at '{path}'.")
     loaded = json.loads(res_path.read_text(encoding="utf-8-sig"))
@@ -127,7 +127,7 @@ def extract_evalue(hit: dict[str, Any], default: float = DEFAULT_EVALUE) -> floa
     """Extract numeric E-value from a Foldseek hit dictionary."""
     for key in ("eval", "eValue", "evalue"):
         raw = hit.get(key)
-        if raw is None:
+        if raw is None or isinstance(raw, bool):
             continue
         try:
             val = float(raw)
@@ -152,10 +152,19 @@ def compute_query_coverage(hit: dict[str, Any]) -> tuple[float, str]:
     Formula: `min(((qEndPos - qStartPos + 1) / qLen) * 100, 100.0)` when
     `qLen > 0` and `qEndPos > qStartPos`.
     """
+    raw_q_len = _first_present(hit, ("qLen", "qlen"))
+    raw_q_start = hit.get("qStartPos")
+    raw_q_end = hit.get("qEndPos")
+    if (
+        isinstance(raw_q_len, bool)
+        or isinstance(raw_q_start, bool)
+        or isinstance(raw_q_end, bool)
+    ):
+        return (0.0, "N/A")
     try:
-        q_len = int(hit.get("qLen", hit.get("qlen", 0)) or 0)
-        q_start = int(hit.get("qStartPos", 0) or 0)
-        q_end = int(hit.get("qEndPos", 0) or 0)
+        q_len = int(raw_q_len or 0)
+        q_start = max(0, int(raw_q_start or 0))
+        q_end = max(0, int(raw_q_end or 0))
     except (TypeError, ValueError):
         return (0.0, "N/A")
 
@@ -175,7 +184,7 @@ def _first_present(hit: dict[str, Any], keys: tuple[str, ...]) -> Any:
 
 def _nonneg_int(hit: dict[str, Any], *keys: str) -> int:
     raw = _first_present(hit, keys)
-    if raw is None:
+    if raw is None or isinstance(raw, bool):
         return 0
     try:
         return max(0, int(raw or 0))
@@ -185,10 +194,10 @@ def _nonneg_int(hit: dict[str, Any], *keys: str) -> int:
 
 def _finite_float(hit: dict[str, Any], *keys: str, default: float = 0.0) -> float:
     raw = _first_present(hit, keys)
-    if raw is None:
+    if raw is None or isinstance(raw, bool):
         return default
     try:
-        val = float(raw or 0.0)
+        val = float(raw)
     except (TypeError, ValueError):
         return default
     return val if math.isfinite(val) else default
@@ -198,7 +207,12 @@ def _is_literal_one_percent(hit: dict[str, Any]) -> bool:
     """Distinguish exact 1.0 (100% identity) from 1.0% when mismatch metadata is present."""
     mismatches = _first_present(hit, ("missmatches", "mismatches"))
     aln_len = _first_present(hit, ("alnLength", "alnLen", "alnlen"))
-    if mismatches is None or not aln_len:
+    if (
+        mismatches is None
+        or not aln_len
+        or isinstance(mismatches, bool)
+        or isinstance(aln_len, bool)
+    ):
         return False
     try:
         return int(mismatches) > 0 and int(aln_len) > 10
@@ -209,7 +223,7 @@ def _is_literal_one_percent(hit: dict[str, Any]) -> bool:
 def normalize_seq_identity(hit: dict[str, Any]) -> tuple[float, str]:
     """Normalize fractional `[0, 1]` or percentage `[0, 100]` sequence identity."""
     raw_val = _first_present(hit, ("seqId", "seqIdentity", "fident", "pident"))
-    if raw_val is None:
+    if raw_val is None or isinstance(raw_val, bool):
         return (0.0, "0.0%")
 
     try:
@@ -322,7 +336,7 @@ def extract_and_normalize_hits(
 
     normalized: list[dict[str, Any]] = []
     for rank_idx, (evalue, _orig_idx, group_db, hit) in enumerate(capped, start=1):
-        target_id = str(hit.get("target") or hit.get("tId") or "unknown").strip()
+        target_id = str(hit.get("target") or hit.get("tId") or "").strip() or "unknown"
         database = str(hit.get("db") or "").strip() or group_db
         accession, description, organism = parse_target_annotation(target_id)
 

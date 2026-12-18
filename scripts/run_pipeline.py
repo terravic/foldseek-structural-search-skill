@@ -52,9 +52,10 @@ def compose_synthesis_markdown(
     hits: list[dict[str, Any]] = analytics["hits"]
     clusters: list[dict[str, Any]] = analytics["functional_clusters"]
     md_cell = search.escape_markdown_cell
+    md_inline = lambda value: search._MD_NEWLINE_RE.sub(" ", str(value))
 
     lines: list[str] = [
-        f"# Foldseek 3D Structural Search Report: `{query_meta['filename']}`",
+        f"# Foldseek 3D Structural Search Report: `{md_inline(query_meta['filename'])}`",
         "",
         "## 1. Executive Summary",
         "",
@@ -79,8 +80,8 @@ def compose_synthesis_markdown(
     else:
         for h in top_hits:
             lines.append(
-                f"- **Rank {h['rank']}: `{h['accession']}`** (`{h['database']}`) - "
-                f"{h['description']}. "
+                f"- **Rank {h['rank']}: `{md_inline(h['accession'])}`** (`{md_inline(h['database'])}`) - "
+                f"{md_inline(h['description'])}. "
                 f"`Prob = {h['prob_display']}`, `Q-Cov = {h['q_cov_display']}` "
                 f"(residues {h['q_start']}-{h['q_end']}), "
                 f"`E-value = {h['evalue_display']}`, `Seq Identity = {h['seq_identity_display']}`, "
@@ -100,7 +101,7 @@ def compose_synthesis_markdown(
     else:
         for h in twilight_hits:
             lines.append(
-                f"- **`{h['accession']}`** (`{h['database']}`): {h['description']} - "
+                f"- **`{md_inline(h['accession'])}`** (`{md_inline(h['database'])}`): {md_inline(h['description'])} - "
                 f"`Prob = {h['prob_display']}`, `Seq Identity = {h['seq_identity_display']}`, "
                 f"`Q-Cov = {h['q_cov_display']}`, `E-value = {h['evalue_display']}`."
             )
@@ -195,8 +196,8 @@ def run_pipeline(
 
 
 @lru_cache(maxsize=2)
-def _cached_local_http_csp(tpl_path_str: str, mtime_ns: int) -> str:
-    del mtime_ns  # Used only as cache invalidation key when template changes on disk.
+def _cached_local_http_csp(tpl_path_str: str, mtime_ns: int, size_bytes: int) -> str:
+    del mtime_ns, size_bytes  # Cache invalidation keys when template changes on disk.
     script_src = generate_dashboard.compute_app_script_csp_hash(
         Path(tpl_path_str).read_text(encoding="utf-8")
     )
@@ -222,16 +223,17 @@ def _build_local_http_csp() -> str:
     """Build hash-locked HTTP CSP matching the inline dashboard application script."""
     tpl_path = generate_dashboard.DEFAULT_TEMPLATE_PATH
     try:
-        mtime_ns = tpl_path.stat().st_mtime_ns
+        st = tpl_path.stat()
+        return _cached_local_http_csp(str(tpl_path), st.st_mtime_ns, st.st_size)
     except OSError:
         return _format_local_http_csp("'self'")
-    return _cached_local_http_csp(str(tpl_path), mtime_ns)
 
 
 class _HardenedDashboardHandler(http.server.SimpleHTTPRequestHandler):
     """Static file handler emitting defensive security headers and blocking directory listings."""
 
     csp_header: str | None = None
+    timeout = 30
 
     def __init__(self, *args: Any, csp_header: str | None = None, **kwargs: Any) -> None:
         if csp_header is not None:
@@ -268,7 +270,8 @@ def _serve_directory(directory: Path, port: int) -> None:
         csp_header=_build_local_http_csp(),
     )
     with _LocalDashboardServer(("127.0.0.1", port), handler) as httpd:
-        print(f"Serving dashboard at http://127.0.0.1:{port}/dashboard.html (Ctrl+C to stop)")
+        bound_port = httpd.server_address[1]
+        print(f"Serving dashboard at http://127.0.0.1:{bound_port}/dashboard.html (Ctrl+C to stop)")
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:

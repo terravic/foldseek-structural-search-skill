@@ -68,8 +68,8 @@ Requests submitted by `scripts/search.py` and `scripts/run_pipeline.py` are stri
 
 | Homology Regime | Quantitative Criterion | Biological Interpretation |
 | :--- | :--- | :--- |
-| `High-Identity Homolog` | `Prob >= 0.80` and `Seq Identity >= 30.0%` | Close orthologue or paralogue detectable by both sequence and structure. |
-| `Remote Structural Homolog (Twilight Zone)` | `Prob >= 0.80` and `Seq Identity < 30.0%` | Divergent evolutionary relative conserving 3D fold topology despite extensive sequence drift. |
+| `High-Identity Homolog` | `Prob >= 0.80`, `Q-Cov >= 50.0%`, and `Seq Identity >= 30.0%` | Close orthologue or paralogue detectable by both sequence and structure. |
+| `Remote Structural Homolog (Twilight Zone)` | `Prob >= 0.80`, `Q-Cov >= 50.0%`, and `Seq Identity < 30.0%` | Divergent evolutionary relative conserving 3D fold topology despite extensive sequence drift. |
 | `Local / Partial Motif Match` | `Prob >= 0.50` and (`Q-Cov < 50.0%` or `Prob < 0.80`) | Shared sub-domain, repeat module, or local structural motif without high-confidence global fold equivalence. |
 | `Low Confidence` | `Prob < 0.50` | Background geometric similarity; treat as putative false positive without orthogonal evidence. |
 

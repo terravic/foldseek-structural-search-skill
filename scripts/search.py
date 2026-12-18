@@ -251,8 +251,8 @@ def escape_markdown_cell(value: Any) -> str:
 
 
 def _sanitize_header_token(value: str) -> str:
-    """Remove CR, LF, and double-quote characters from multipart header parameters."""
-    return re.sub(r'[\r\n"]+', "_", value)
+    """Remove CR, LF, backslash, and double-quote characters from multipart header parameters."""
+    return re.sub(r'[\r\n"\\]+', "_", value)
 
 
 def build_multipart_payload(
@@ -328,6 +328,10 @@ def _resolve_max_poll_seconds(max_poll_secs: float | None) -> float:
     else:
         return 600.0
 
+    if isinstance(raw_val, bool):
+        raise ValueError(
+            f"Invalid {source_label}={raw_val!r}: expected a positive finite number."
+        )
     try:
         effective = float(raw_val)
     except (TypeError, ValueError) as exc:
@@ -367,13 +371,18 @@ def submit_and_poll_foldseek(
         data=body_bytes,
         timeout=30,
     )
-    if not isinstance(ticket_resp, dict) or not ticket_resp.get("id"):
+    if not isinstance(ticket_resp, dict) or ticket_resp.get("id") in (None, ""):
         raise RuntimeError(
             f"Unexpected Foldseek ticket response payload: {ticket_resp!r}"
         )
 
-    ticket_id = str(ticket_resp["id"]).strip()
-    if not _TICKET_ID_RE.match(ticket_id) or ".." in ticket_id:
+    raw_ticket_id = ticket_resp["id"]
+    if not isinstance(raw_ticket_id, str):
+        raise RuntimeError(
+            f"Invalid Foldseek ticket identifier received: {raw_ticket_id!r}"
+        )
+    ticket_id = raw_ticket_id.strip()
+    if not _TICKET_ID_RE.match(ticket_id) or ticket_id == "." or ".." in ticket_id:
         raise RuntimeError(f"Invalid Foldseek ticket identifier received: {ticket_id!r}")
     encoded_ticket_id = urllib.parse.quote(ticket_id, safe="")
     status_url = f"{FOLDSEEK_API_BASE}/api/ticket/{encoded_ticket_id}"
@@ -459,8 +468,15 @@ def execute_search(
     """Validate inputs, run Foldseek search (or mock), write outputs, and return `(json_dict, markdown)`."""
     if not str(output_json).strip():
         raise ValueError("Output JSON path (--output) must be a non-empty file path.")
-    if dashboard_path is not None and not str(dashboard_path).strip():
-        raise ValueError("Dashboard output path (--dashboard) must be a non-empty file path.")
+    out_json_path = Path(output_json)
+    if out_json_path.exists() and out_json_path.is_dir():
+        raise ValueError(f"Output JSON path '{output_json}' exists and is a directory.")
+    if dashboard_path is not None:
+        if not str(dashboard_path).strip():
+            raise ValueError("Dashboard output path (--dashboard) must be a non-empty file path.")
+        dash_out_path = Path(dashboard_path)
+        if dash_out_path.exists() and dash_out_path.is_dir():
+            raise ValueError(f"Dashboard output path '{dashboard_path}' exists and is a directory.")
 
     validated_structure = visualize_structure.validate_structure_file(input_file)
     # Also verify non-zero coordinate records before submitting network requests
@@ -478,7 +494,6 @@ def execute_search(
             client=client,
         )
 
-    out_json_path = Path(output_json)
     out_json_path.parent.mkdir(parents=True, exist_ok=True)
     out_json_path.write_text(json.dumps(raw_results, indent=2) + "\n", encoding="utf-8")
 

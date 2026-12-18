@@ -85,6 +85,8 @@ def detect_host_system_theme() -> str:
             ["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=1.5,
             check=False,
         )
@@ -93,13 +95,13 @@ def detect_host_system_theme() -> str:
     except (OSError, subprocess.SubprocessError):
         pass
 
-    kde_cfg = Path.home() / ".config" / "kdeglobals"
-    if kde_cfg.is_file():
-        try:
+    try:
+        kde_cfg = Path.home() / ".config" / "kdeglobals"
+        if kde_cfg.is_file():
             if "dark" in kde_cfg.read_text(encoding="utf-8", errors="ignore").lower():
                 return "dark"
-        except OSError:
-            pass
+    except (OSError, RuntimeError):
+        pass
 
     return "light"
 
@@ -210,7 +212,18 @@ def build_dashboard(
     Returns:
         Path to the written standalone `.html` dashboard file.
     """
-    tpl_file = template_path or DEFAULT_TEMPLATE_PATH
+    if not str(output_html).strip():
+        raise ValueError("Output HTML path (--output) must be a non-empty file path.")
+    out_path = Path(output_html)
+    if out_path.exists() and out_path.is_dir():
+        raise ValueError(f"Output HTML path '{output_html}' exists and is a directory.")
+
+    if template_path is not None:
+        if not str(template_path).strip():
+            raise ValueError("Template path (template_path) must be a non-empty file path.")
+        tpl_file = Path(template_path)
+    else:
+        tpl_file = DEFAULT_TEMPLATE_PATH
     if not tpl_file.is_file():
         raise FileNotFoundError(f"Dashboard HTML template missing at '{tpl_file}'.")
 
@@ -237,9 +250,6 @@ def build_dashboard(
         template_html,
     )
 
-    if not str(output_html).strip():
-        raise ValueError("Output HTML path (--output) must be a non-empty file path.")
-    out_path = Path(output_html)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(rendered_html, encoding="utf-8", newline="\n")
     LOGGER.info("Generated standalone Foldseek dashboard at %s", out_path)

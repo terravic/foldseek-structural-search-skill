@@ -1305,9 +1305,9 @@
         <div class="scatter-body">
           <svg id="scatter-svg" width="100%" height="260" viewBox="0 0 700 260" role="img" aria-label="Sequence identity versus alignment significance scatter plot"></svg>
           <div class="series-key">
-            <span class="key-item"><span class="key-dot" style="background:#0D9488;" aria-hidden="true"></span>[HI] High-Identity (&ge;30% ID, Prob &ge;0.80)</span>
-            <span class="key-item"><span class="key-dot" style="background:#4F46E5;" aria-hidden="true"></span>[TW] Twilight Zone (&lt;30% ID, Prob &ge;0.80)</span>
-            <span class="key-item"><span class="key-dot" style="background:#D97706;" aria-hidden="true"></span>[MT] Local / Partial Motif (0.50-0.79)</span>
+            <span class="key-item"><span class="key-dot" style="background:#0D9488;" aria-hidden="true"></span>[HI] High-Identity (&ge;30% ID, Prob &ge;0.80, Q-Cov &ge;50%)</span>
+            <span class="key-item"><span class="key-dot" style="background:#4F46E5;" aria-hidden="true"></span>[TW] Twilight Zone (&lt;30% ID, Prob &ge;0.80, Q-Cov &ge;50%)</span>
+            <span class="key-item"><span class="key-dot" style="background:#D97706;" aria-hidden="true"></span>[MT] Local / Partial Motif (0.50-0.79 or Q-Cov &lt;50%)</span>
             <span class="key-item"><span class="key-dot" style="background:#E11D48;" aria-hidden="true"></span>[LO] Low Confidence (&lt;0.50)</span>
           </div>
         </div>
@@ -1628,10 +1628,16 @@
         }
       }
       function safeInt(val, fallback) {
+        if (val == null || typeof val === "boolean" || typeof val === "object") {
+          return fallback || 0;
+        }
         var n = parseInt(val, 10);
         return isFinite(n) ? n : (fallback || 0);
       }
       function safeNum(val, fallback) {
+        if (val == null || typeof val === "boolean" || typeof val === "object" || (typeof val === "string" && !val.trim())) {
+          return fallback || 0;
+        }
         var n = Number(val);
         return isFinite(n) ? n : (fallback || 0);
       }
@@ -1696,7 +1702,8 @@
         backdrop.addEventListener("click", function (e) {
           if (e.target === backdrop) { closeConsentModal(); }
         });
-        dialog.addEventListener("keydown", function (e) {
+        document.addEventListener("keydown", function (e) {
+          if (backdrop.hidden) { return; }
           if (e.key === "Escape") {
             e.preventDefault();
             e.stopPropagation();
@@ -1707,10 +1714,14 @@
             var focusables = [cancelBtn, okBtn];
             var first = focusables[0];
             var last = focusables[focusables.length - 1];
-            if (e.shiftKey && document.activeElement === first) {
+            var cur = document.activeElement;
+            if (cur !== first && cur !== last) {
+              e.preventDefault();
+              (e.shiftKey ? last : first).focus();
+            } else if (e.shiftKey && cur === first) {
               e.preventDefault();
               last.focus();
-            } else if (!e.shiftKey && document.activeElement === last) {
+            } else if (!e.shiftKey && cur === last) {
               e.preventDefault();
               first.focus();
             }
@@ -2218,13 +2229,15 @@
         }
 
         var modelAtoms = state.queryModel.selectedAtoms({});
-        var resByHex = {};
+        var resByChainHex = {};
         var hlChain = state.highlightRange && state.highlightRange.chain ? state.highlightRange.chain : "";
-        activeResList.forEach(function (r) {
-          var meta = molScene.resByNum[r];
-          var hex = resolveResidueHex(hlChain || (meta ? meta.chain : "A"), r, meta ? meta.b : 80, meta ? meta.ss : "C");
-          if (!resByHex[hex]) { resByHex[hex] = []; }
-          resByHex[hex].push(r);
+        Object.keys(molScene.resMap).forEach(function (rmKey) {
+          var meta = molScene.resMap[rmKey];
+          if (!isResActive(meta.res, meta.chain)) { return; }
+          var hex = resolveResidueHex(meta.chain, meta.res, meta.b, meta.ss);
+          var chKey = meta.chain + "\t" + hex;
+          if (!resByChainHex[chKey]) { resByChainHex[chKey] = { chain: meta.chain, hex: hex, resis: [] }; }
+          resByChainHex[chKey].resis.push(meta.res);
         });
 
         var allSerialsByHex = {};
@@ -2266,11 +2279,11 @@
           });
         } else {
           // cartoon, cartoon_sticks, or surface
-          Object.keys(resByHex).forEach(function (hex) {
-            var cSel = hlChain ? { chain: hlChain, resi: resByHex[hex] } : { resi: resByHex[hex] };
+          Object.keys(resByChainHex).forEach(function (chKey) {
+            var grp = resByChainHex[chKey];
             state.queryModel.setStyle(
-              cSel,
-              { cartoon: { color: hex, arrows: true, thickness: 0.34, opacity: 1.0 } }
+              { chain: grp.chain, resi: grp.resis },
+              { cartoon: { color: grp.hex, arrows: true, thickness: 0.34, opacity: 1.0 } }
             );
           });
           if (state.repr !== "cartoon") {
@@ -2956,8 +2969,9 @@
 
         // 4. Highlight boundary anchors on qStart / qEnd CA atoms
         if (state.highlightRange && !showSpacefill) {
+          var hlCh = state.highlightRange.chain;
           [state.highlightRange.start, state.highlightRange.end].forEach(function (anchorRes) {
-            var anchorMeta = molScene.resByNum[anchorRes];
+            var anchorMeta = (hlCh && molScene.resMap[hlCh + ":" + anchorRes]) || molScene.resByNum[anchorRes];
             if (!anchorMeta) { return; }
             var pa = projPt(anchorMeta);
             drawList.push({
@@ -3563,6 +3577,12 @@
         var dbs = DASHBOARD_DATA.summary_kpis.databases_searched || [];
         sel.innerHTML = '<option value="ALL">All</option>' +
           dbs.map(function (db) { return '<option value="' + esc(db) + '">' + esc(db) + '</option>'; }).join("");
+        if (state.dbFilter !== "ALL" && dbs.indexOf(state.dbFilter) !== -1) {
+          sel.value = state.dbFilter;
+        } else {
+          state.dbFilter = "ALL";
+          sel.value = "ALL";
+        }
       }
 
       function downloadFile(name, text, mime) {
@@ -3685,7 +3705,7 @@
           return line.split(/\s+/);
         }
         var tokens = [];
-        var re = /'([^']*)'|"([^"]*)"|(\S+)/g;
+        var re = /(?:^|\s)(?:'(.*?)'|"(.*?)")(?=\s|$)|(\S+)/g;
         var m;
         while ((m = re.exec(line)) !== null) {
           tokens.push(m[1] !== undefined ? m[1] : (m[2] !== undefined ? m[2] : m[3]));
@@ -3747,20 +3767,20 @@
             if (resMatch) { resolution = resMatch[1] + " A"; }
             continue;
           }
-          if (rec6 === "HELIX " && line.length >= 37) {
+          if (rec6 === "HELIX " && line.length > 33) {
             var hChain = (line.slice(19, 20).trim() || "A");
             var hStart = parseInt(line.slice(21, 25).trim(), 10);
             var hEnd = parseInt(line.slice(33, 37).trim(), 10);
-            if (!isNaN(hStart) && !isNaN(hEnd) && hEnd >= hStart) {
+            if (!isNaN(hStart) && !isNaN(hEnd) && hEnd >= hStart && (hEnd - hStart) <= 100000) {
               for (var hr = hStart; hr <= hEnd; hr++) { ssMap[hChain + ":" + hr] = "H"; }
             }
             continue;
           }
-          if (rec6 === "SHEET " && line.length >= 37) {
+          if (rec6 === "SHEET " && line.length > 33) {
             var sChain = (line.slice(21, 22).trim() || "A");
             var sStart = parseInt(line.slice(22, 26).trim(), 10);
             var sEnd = parseInt(line.slice(33, 37).trim(), 10);
-            if (!isNaN(sStart) && !isNaN(sEnd) && sEnd >= sStart) {
+            if (!isNaN(sStart) && !isNaN(sEnd) && sEnd >= sStart && (sEnd - sStart) <= 100000) {
               for (var sr = sStart; sr <= sEnd; sr++) {
                 if (!ssMap[sChain + ":" + sr]) { ssMap[sChain + ":" + sr] = "E"; }
               }
@@ -3795,7 +3815,7 @@
             continue;
           }
 
-          if (rec6 !== "ATOM  " || line.length < 54) { continue; }
+          if (rec6 !== "ATOM  " || line.length <= 46) { continue; }
           var altLoc = line.slice(16, 17);
           if (altLoc !== " " && altLoc !== "" && altLoc !== "A" && altLoc !== "1") { continue; }
 
@@ -3809,11 +3829,11 @@
           var z = parseFloat(line.slice(46, 54).trim());
           if (isNaN(resSeq) || !isFinite(x) || !isFinite(y) || !isFinite(z)) { continue; }
           var bfac = 0.0;
-          if (line.length >= 66) {
+          if (line.length > 60) {
             var parsedB = parseFloat(line.slice(60, 66).trim());
             if (isFinite(parsedB)) { bfac = parsedB; }
           }
-          var elem = (line.length >= 78 ? line.slice(76, 78).trim() : "").toUpperCase();
+          var elem = (line.length > 76 ? line.slice(76, 78).trim() : "").toUpperCase();
           if (!elem) {
             var stripped = atomName.replace(/^[0-9]+/, "");
             elem = stripped ? stripped.charAt(0).toUpperCase() : "C";
@@ -4081,7 +4101,7 @@
                   if (cType.toUpperCase().indexOf("HELX") === 0 && hBegIdx !== undefined && hEndIdx !== undefined) {
                     var hc = (hChIdx !== undefined && toks[hChIdx] !== "." && toks[hChIdx] !== "?") ? toks[hChIdx] : "A";
                     var hb = parseInt(toks[hBegIdx], 10), he = parseInt(toks[hEndIdx], 10);
-                    if (!isNaN(hb) && !isNaN(he)) {
+                    if (!isNaN(hb) && !isNaN(he) && he >= hb && (he - hb) <= 100000) {
                       for (var r1 = hb; r1 <= he; r1++) { ssMap[hc + ":" + r1] = "H"; }
                     }
                   }
@@ -4089,7 +4109,7 @@
                   if (sBegIdx !== undefined && sEndIdx !== undefined) {
                     var sc = (sChIdx !== undefined && toks[sChIdx] !== "." && toks[sChIdx] !== "?") ? toks[sChIdx] : "A";
                     var sb = parseInt(toks[sBegIdx], 10), se = parseInt(toks[sEndIdx], 10);
-                    if (!isNaN(sb) && !isNaN(se)) {
+                    if (!isNaN(sb) && !isNaN(se) && se >= sb && (se - sb) <= 100000) {
                       for (var r2 = sb; r2 <= se; r2++) {
                         if (!ssMap[sc + ":" + r2]) { ssMap[sc + ":" + r2] = "E"; }
                       }
@@ -5021,7 +5041,7 @@
         var hits = capped.map(function (item, idx) {
           var h = item.hit;
           var db = String(h.db || item.db || "unknown").trim() || "unknown";
-          var rawTarget = String(h.target || h.tId || "unknown").trim();
+          var rawTarget = String(h.target || h.tId || "").trim() || "unknown";
           var spIdx = rawTarget.search(/\s/);
           var rawAcc = spIdx === -1 ? rawTarget : rawTarget.slice(0, spIdx);
           var restDesc = spIdx === -1 ? "" : rawTarget.slice(spIdx + 1).trim();
@@ -5040,8 +5060,7 @@
           }
           var desc = restDesc || acc;
 
-          var probRaw = Number(h.prob != null ? h.prob : 0);
-          var prob = isFinite(probRaw) ? Math.max(0, Math.min(1, probRaw)) : 0;
+          var prob = Math.max(0, Math.min(1, safeNum(h.prob, 0)));
           var ev = item._ev;
           var negLog = -Math.log(Math.max(ev, 1e-300)) / Math.LN10;
 
@@ -5094,8 +5113,7 @@
           kwStats[chosenKw].sumProb += prob;
 
           var rawScore = h.score != null ? h.score : (h.bits != null ? h.bits : 0);
-          var scoreNum = Number(rawScore);
-          var scoreVal = isFinite(scoreNum) ? Math.round(scoreNum * 100) / 100 : 0;
+          var scoreVal = Math.round(safeNum(rawScore, 0) * 100) / 100;
 
           return {
             rank: idx + 1,
@@ -5225,7 +5243,11 @@
       };
 
       window.loadHitsJsonFromText = function (filename, jsonText) {
-        var parsed = JSON.parse(String(jsonText || "{}"));
+        var cleanText = String(jsonText == null ? "" : jsonText).replace(/^\uFEFF/, "");
+        if (!cleanText.trim()) {
+          throw new Error("Empty JSON file: " + (filename || "JSON"));
+        }
+        var parsed = JSON.parse(cleanText);
         var qLen = (DASHBOARD_DATA.query_structure && DASHBOARD_DATA.query_structure.residue_count) || 1;
         var norm = normalizeFoldseekHitsClientSide(parsed, qLen);
 
@@ -5266,6 +5288,19 @@
         setLoadStatus("Restored default session", false);
       }
 
+      function fetchWithTimeout(url, opts, timeoutMs) {
+        if (typeof AbortController === "undefined") {
+          return fetch(url, opts);
+        }
+        var ctrl = new AbortController();
+        var timer = setTimeout(function () { ctrl.abort(); }, timeoutMs);
+        var reqOpts = Object.assign({}, opts || {}, { signal: ctrl.signal });
+        return fetch(url, reqOpts).then(
+          function (resp) { clearTimeout(timer); return resp; },
+          function (err) { clearTimeout(timer); throw err; }
+        );
+      }
+
       var foldseekSearchInFlight = false;
       function runFoldseekLiveSearch() {
         if (foldseekSearchInFlight) { return; }
@@ -5287,19 +5322,6 @@
           form.append("database[]", db);
         });
 
-        function fetchWithTimeout(url, opts, timeoutMs) {
-          if (typeof AbortController === "undefined") {
-            return fetch(url, opts);
-          }
-          var ctrl = new AbortController();
-          var timer = setTimeout(function () { ctrl.abort(); }, timeoutMs);
-          var reqOpts = Object.assign({}, opts || {}, { signal: ctrl.signal });
-          return fetch(url, reqOpts).then(
-            function (resp) { clearTimeout(timer); return resp; },
-            function (err) { clearTimeout(timer); throw err; }
-          );
-        }
-
         function isValidTicketId(id) {
           return typeof id === "string" && /^[A-Za-z0-9._-]{1,128}$/.test(id) && id !== "." && id !== ".." && id.indexOf("..") === -1;
         }
@@ -5314,7 +5336,7 @@
               return r.json();
             })
             .then(function (st) {
-              var status = String(st.status || "").toUpperCase();
+              var status = (st && typeof st === "object") ? String(st.status || "").toUpperCase() : "";
               if (status === "COMPLETE") {
                 return fetchWithTimeout("https://search.foldseek.com/api/result/" + encodeURIComponent(ticketId) + "/0", {}, 120000)
                   .then(function (rr) {
@@ -5633,9 +5655,16 @@
 
         var profileKeyboardIdx = 0;
         function highlightProfileIndex(trace, idx) {
-          var wStart = trace[Math.max(0, idx - 2)].res;
-          var wEnd = trace[Math.min(trace.length - 1, idx + 2)].res;
-          window.highlightResidueRange(wStart, wEnd, "Profile window around Res " + trace[idx].res, true);
+          var center = trace[idx];
+          var ch = center.chain || "";
+          var lo = idx;
+          var hi = idx;
+          while (lo > Math.max(0, idx - 2) && (trace[lo - 1].chain || "") === ch) { lo -= 1; }
+          while (hi < Math.min(trace.length - 1, idx + 2) && (trace[hi + 1].chain || "") === ch) { hi += 1; }
+          var wStart = Math.min(trace[lo].res, trace[hi].res);
+          var wEnd = Math.max(trace[lo].res, trace[hi].res);
+          var lbl = "Profile window around " + (ch ? ("Chain " + ch + " ") : "") + "Res " + center.res;
+          window.highlightResidueRange(wStart, wEnd, lbl, true, ch);
         }
 
         var depthSvg = document.getElementById("depth-svg");
@@ -5656,12 +5685,11 @@
           if (!trace.length) { return; }
           var idx = Math.floor(frac * trace.length);
           profileKeyboardIdx = idx;
-          var centerRes = trace[idx].res;
+          var centerPt = trace[idx];
           if (
             state.highlightRange &&
             state.highlightRange.fromProfile &&
-            centerRes >= state.highlightRange.start &&
-            centerRes <= state.highlightRange.end
+            isResActive(centerPt.res, centerPt.chain)
           ) {
             clearHighlightSelection();
             return;
@@ -5762,6 +5790,7 @@
 
         document.getElementById("btn-clear-highlight").addEventListener("click", clearHighlightSelection);
 
+        var targetOverlayReqSeq = 0;
         document.getElementById("btn-load-target-3d").addEventListener("click", function (e) {
           var url = e.currentTarget.getAttribute("data-url");
           var fmt = e.currentTarget.getAttribute("data-fmt") === "pdb" ? "pdb" : "cif";
@@ -5781,13 +5810,15 @@
             body: "Overlaying " + acc + " will send an HTTPS request from your browser to " + host + " to download the target coordinate file.",
             confirmLabel: "Fetch Target CIF",
             onConfirm: function () {
+              var reqId = ++targetOverlayReqSeq;
               statusEl.textContent = "Fetching " + acc + "...";
-              fetch(url)
+              fetchWithTimeout(url, {}, 30000)
                 .then(function (r) {
                   if (!r.ok) { throw new Error("HTTP " + r.status); }
                   return r.text();
                 })
                 .then(function (txt) {
+                  if (reqId !== targetOverlayReqSeq || !state.viewer3D) { return; }
                   if (state.targetModel) {
                     try { state.viewer3D.removeModel(state.targetModel); } catch (_e) {}
                   }
@@ -5798,6 +5829,7 @@
                   statusEl.textContent = "[OK] Overlay: " + acc;
                 })
                 .catch(function (err) {
+                  if (reqId !== targetOverlayReqSeq) { return; }
                   statusEl.textContent = "[ERROR] Fetch failed (" + err.message + ")";
                 });
             }

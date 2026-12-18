@@ -325,3 +325,58 @@ def test_mock_databases_filter_honors_unpopulated_valid_db() -> None:
     assert [g["db"] for g in mixed["results"]] == ["pdb100", "BFVD"]
     assert len(mixed["results"][0]["alignments"]) > 0
     assert mixed["results"][1]["alignments"] == []
+
+
+def test_execute_search_rejects_directory_outputs_before_network_and_dashboard_guards(
+    sample_pdb_path: Path,
+    isolated_workspace: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import generate_dashboard
+
+    called = {"network": False}
+
+    class _FailIfCalledClient:
+        def fetch_json(self, *_args, **_kwargs):
+            called["network"] = True
+            raise AssertionError("Network client must not be called for invalid output paths")
+
+    existing_dir = tmp_path / "existing_dir"
+    existing_dir.mkdir()
+
+    with pytest.raises(ValueError, match="directory"):
+        search.execute_search(
+            input_file=sample_pdb_path,
+            output_json=existing_dir,
+            mock=False,
+            client=_FailIfCalledClient(),
+            workspace_root=isolated_workspace,
+        )
+    assert called["network"] is False
+
+    with pytest.raises(ValueError, match="directory"):
+        search.execute_search(
+            input_file=sample_pdb_path,
+            output_json=tmp_path / "ok.json",
+            dashboard_path=existing_dir,
+            mock=False,
+            client=_FailIfCalledClient(),
+            workspace_root=isolated_workspace,
+        )
+    assert called["network"] is False
+
+    # Empty explicit template_path must fail closed instead of falling back to default template
+    with pytest.raises(ValueError, match="template_path"):
+        generate_dashboard.build_dashboard(
+            input_structure=sample_pdb_path,
+            output_html=tmp_path / "out.html",
+            template_path="",  # type: ignore[arg-type]
+        )
+
+    # detect_host_system_theme must not crash when Path.home() raises RuntimeError
+    def _no_home() -> Path:
+        raise RuntimeError("Could not determine home directory")
+
+    monkeypatch.setattr(Path, "home", staticmethod(_no_home))
+    assert generate_dashboard.detect_host_system_theme() in ("light", "dark")

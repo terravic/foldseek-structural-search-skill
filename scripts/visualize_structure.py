@@ -26,13 +26,14 @@ import json
 import math
 from pathlib import Path
 import re
-import shlex
 import sys
 from typing import Any
 
 ALLOWED_EXTENSIONS: frozenset[str] = frozenset({".pdb", ".cif", ".mmcif"})
 MAX_EMBEDDED_ATOMS: int = 3500
+_MAX_SS_SPAN: int = 100_000
 _BACKBONE_ATOMS: frozenset[str] = frozenset({"N", "CA", "C", "O", "CB"})
+_CIF_TOKEN_RE = re.compile(r"""(?:^|\s)(?:'(.*?)'|"(.*?)")(?=\s|$)|(\S+)""")
 
 _UNIPROT_ACCESSION_RE = re.compile(
     r"^(?:AF-)?([OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2})(?:-(F\d+))?",
@@ -51,7 +52,7 @@ def validate_structure_file(file_path: str | Path) -> Path:
             "Empty input path provided. Foldseek strictly requires a local .pdb, .cif, or .mmcif file."
         )
 
-    candidate = Path(raw)
+    candidate = Path(raw).expanduser()
     suffix = candidate.suffix.lower()
 
     if not candidate.exists():
@@ -309,23 +310,25 @@ def _parse_pdb_coordinates(text: str) -> dict[str, Any]:
 
     for line in text.splitlines():
         record = line[:6].strip().upper()
-        if record == "HELIX" and len(line) >= 37:
+        if record == "HELIX" and len(line) > 33:
             h_chain = line[19:20].strip() or "A"
             try:
                 s_res = int(line[21:25].strip())
                 e_res = int(line[33:37].strip())
-                for r in range(s_res, e_res + 1):
-                    ss_map[(h_chain, r)] = "H"
+                if 0 <= e_res - s_res <= _MAX_SS_SPAN:
+                    for r in range(s_res, e_res + 1):
+                        ss_map[(h_chain, r)] = "H"
             except ValueError:
                 pass
             continue
-        if record == "SHEET" and len(line) >= 37:
+        if record == "SHEET" and len(line) > 33:
             s_chain = line[21:22].strip() or "A"
             try:
                 s_res = int(line[22:26].strip())
                 e_res = int(line[33:37].strip())
-                for r in range(s_res, e_res + 1):
-                    ss_map.setdefault((s_chain, r), "E")
+                if 0 <= e_res - s_res <= _MAX_SS_SPAN:
+                    for r in range(s_res, e_res + 1):
+                        ss_map.setdefault((s_chain, r), "E")
             except ValueError:
                 pass
             continue
@@ -333,7 +336,7 @@ def _parse_pdb_coordinates(text: str) -> dict[str, Any]:
             if saw_atoms_in_model:
                 break
             continue
-        if record != "ATOM" or len(line) < 54:
+        if record != "ATOM" or len(line) <= 46:
             continue
 
         alt_loc = line[16:17].strip()
@@ -351,7 +354,7 @@ def _parse_pdb_coordinates(text: str) -> dict[str, Any]:
 
         atom_name = line[12:16].strip()
         inferred_elem = atom_name.lstrip("0123456789")[:1]
-        elem = (line[76:78].strip() if len(line) >= 78 else "") or inferred_elem
+        elem = (line[76:78].strip() if len(line) > 76 else "") or inferred_elem
         elem_upper = elem.upper()
         if elem_upper in ("H", "D"):
             continue
@@ -364,12 +367,14 @@ def _parse_pdb_coordinates(text: str) -> dict[str, Any]:
             continue
         ins_code = line[26:27].strip()
         bfac = 0.0
-        if len(line) >= 66:
-            try:
-                bfac_val = float(line[60:66].strip())
-                bfac = bfac_val if math.isfinite(bfac_val) else 0.0
-            except ValueError:
-                bfac = 0.0
+        if len(line) > 60:
+            raw_bfac = line[60:66].strip()
+            if raw_bfac:
+                try:
+                    bfac_val = float(raw_bfac)
+                    bfac = bfac_val if math.isfinite(bfac_val) else 0.0
+                except ValueError:
+                    bfac = 0.0
 
         saw_atoms_in_model = True
         acc.add_atom(
@@ -389,13 +394,18 @@ def _parse_pdb_coordinates(text: str) -> dict[str, Any]:
 
 
 def _tokenize_cif_row(line: str) -> list[str]:
-    """Tokenize a single mmCIF data row while respecting single/double quotes."""
-    if "'" not in line and '"' not in line and "\\" not in line:
+    """Tokenize a single mmCIF data row using STAR whitespace-bounded quote rules."""
+    if "'" not in line and '"' not in line:
         return line.split()
-    try:
-        return shlex.split(line, comments=False, posix=True)
-    except ValueError:
-        return line.split()
+    tokens: list[str] = []
+    for match in _CIF_TOKEN_RE.finditer(line):
+        if match.group(1) is not None:
+            tokens.append(match.group(1))
+        elif match.group(2) is not None:
+            tokens.append(match.group(2))
+        else:
+            tokens.append(match.group(3))
+    return tokens
 
 
 def _consume_cif_semicolon_field(lines: list[str], idx: int) -> tuple[str, int]:
@@ -504,18 +514,25 @@ def _parse_cif_ss_rows(
         "_struct_sheet_range.end_label_seq_id",
         "_struct_sheet_range.end_auth_seq_id",
     )
-    ss_code = "H" if is_helix_loop else "E"
+    if s_col is None or e_col is None:
+        return
     for toks in rows:
         if is_helix_loop and type_col is not None and not toks[type_col].upper().startswith("HELX"):
             continue
         ch = _cif_token(toks, c_col, "A")
         try:
-            sr = int(toks[s_col]) if s_col is not None else 0
-            er = int(toks[e_col]) if e_col is not None else 0
+            sr = int(toks[s_col])
+            er = int(toks[e_col])
         except ValueError:
             continue
-        for r in range(sr, er + 1):
-            ss_map[(ch, r)] = ss_code
+        if er < sr or (er - sr) > _MAX_SS_SPAN:
+            continue
+        if is_helix_loop:
+            for r in range(sr, er + 1):
+                ss_map[(ch, r)] = "H"
+        else:
+            for r in range(sr, er + 1):
+                ss_map.setdefault((ch, r), "E")
 
 
 def _parse_cif_atom_rows(
@@ -721,7 +738,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         metadata = parse_structure_metadata(args.input_file)
-    except (FileNotFoundError, ValueError) as exc:
+    except (FileNotFoundError, ValueError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 

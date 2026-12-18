@@ -134,21 +134,23 @@ def test_search_rejects_invalid_ticket_id_and_strips_multipart_crlf(
             assert url.endswith("/api/ticket")
             return {"id": self.bad_id}
 
-    for malicious_id in ("../admin", "abc/def", "ticket?inject=1", "a b"):
+    for malicious_id in ("../admin", ".", "abc/def", "ticket?inject=1", "a b", True):
         with pytest.raises(RuntimeError, match="Invalid Foldseek ticket identifier"):
             search.submit_and_poll_foldseek(
                 sample_pdb_path,
                 ["pdb100"],
-                client=_BadTicketClient(malicious_id),
+                client=_BadTicketClient(malicious_id),  # type: ignore[arg-type]
                 poll_interval_secs=0.0,
                 finalization_wait_secs=0.0,
             )
 
     body, _ctype = search.build_multipart_payload(
-        fields={'mode"\r\nX-Injected: yes': "3diaa"},
+        fields={'mode"\\\r\nX-Injected: yes': "3diaa"},
         files={"q": sample_pdb_path},
     )
-    assert b"X-Injected:" not in body.split(b"\r\n\r\n", 1)[0] or b'\r\nX-Injected:' not in body
+    first_headers = body.split(b"\r\n\r\n", 1)[0]
+    assert b"\r\nX-Injected:" not in body
+    assert b"\\" not in first_headers
 
 
 def test_local_http_handler_emits_security_headers_and_blocks_directory_listing(
@@ -166,6 +168,8 @@ def test_local_http_handler_emits_security_headers_and_blocks_directory_listing(
 
     assert issubclass(run_pipeline._LocalDashboardServer, http.server.ThreadingHTTPServer)
     assert run_pipeline._LocalDashboardServer.daemon_threads is True
+    assert isinstance(run_pipeline._HardenedDashboardHandler.timeout, (int, float))
+    assert run_pipeline._HardenedDashboardHandler.timeout > 0
 
     silent_handler = partial(_SilentHandler, directory=str(tmp_path))
     with run_pipeline._LocalDashboardServer(("127.0.0.1", 0), silent_handler) as httpd:
@@ -322,6 +326,7 @@ def test_safe_json_for_script_tag_escapes_html_and_rejects_nan() -> None:
             ["node", "-e", "const d = JSON.parse(process.argv[1]); if (d.title !== process.argv[2]) process.exit(2);", encoded, tricky["title"]],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             check=False,
         )
         assert proc.returncode == 0, proc.stderr
@@ -502,6 +507,17 @@ def test_client_js_security_parity_and_highlighting(project_root: Path) -> None:
                         "qLen": 60,
                         "alnLength": 56,
                     },
+                    {
+                        "target": "5UBQ_A Boolean coercion guard [Danio rerio]",
+                        "eval": False,
+                        "prob": True,
+                        "seqId": True,
+                        "score": True,
+                        "qStartPos": 1,
+                        "qEndPos": 50,
+                        "qLen": 60,
+                        "alnLength": 50,
+                    },
                 ],
             },
             {
@@ -557,7 +573,7 @@ def test_client_js_security_parity_and_highlighting(project_root: Path) -> None:
             "ATOM CA ALA A 1 101",
             "1.0 2.0 3.0 80.0 C",
             "ATOM H ALA A 1 101 1.1 2.1 3.1 80.0 H",
-            "ATOM CA GLY A 2 102 4.8 2.1 3.2 82.0 C",
+            "ATOM C5' GLY A 2 102 4.8 2.1 3.2 82.0 C",
         ]
     )
     py_cif = visualize_structure._parse_cif_coordinates(wrapped_cif.lstrip("\ufeff"))
@@ -644,12 +660,12 @@ const ctx = vm.createContext({
 });
 const exportedSrc = m[1].replace(
   /initTheme\(\);/,
-  "window.__EXPORTS = { isSafeHttpsUrl, ALLOWED_TARGET_HOSTS, normalizeFoldseekHitsClientSide, parseStructureClientSide, applySanitizedDashboardUpdate, isResActive, getState: function(){ return state; }, getData: function(){ return DASHBOARD_DATA; } }; initTheme();"
+  "window.__EXPORTS = { isSafeHttpsUrl, ALLOWED_TARGET_HOSTS, safeNum, sanitizePreNormalizedPayload, normalizeFoldseekHitsClientSide, parseStructureClientSide, applySanitizedDashboardUpdate, isResActive, getState: function(){ return state; }, getData: function(){ return DASHBOARD_DATA; } }; initTheme();"
 );
 vm.runInContext(exportedSrc, ctx);
 const ex = win.__EXPORTS;
 
-// 1. Security checks on isSafeHttpsUrl & applySanitizedDashboardUpdate
+// 1. Security checks on isSafeHttpsUrl, safeNum, BOM JSON loader & applySanitizedDashboardUpdate
 const urlChecks = {
   protoConstructor: ex.isSafeHttpsUrl("https://constructor/x", ex.ALLOWED_TARGET_HOSTS),
   protoToString: ex.isSafeHttpsUrl("https://toString/x", ex.ALLOWED_TARGET_HOSTS),
@@ -658,6 +674,17 @@ const urlChecks = {
   validRcsb: ex.isSafeHttpsUrl("https://files.rcsb.org/download/1UBQ.cif", ex.ALLOWED_TARGET_HOSTS),
   validPort443: ex.isSafeHttpsUrl("https://files.rcsb.org:443/download/1UBQ.cif", ex.ALLOWED_TARGET_HOSTS)
 };
+const safeNumChecks = {
+  nullFallback: ex.safeNum(null, 1000),
+  emptyFallback: ex.safeNum("", 1000),
+  boolFallback: ex.safeNum(false, 1000),
+  arrFallback: ex.safeNum([], 1000),
+  zeroPreserved: ex.safeNum(0, 1000),
+  sanitizedNullEval: ex.sanitizePreNormalizedPayload({ hits: [{ evalue: null, prob: true }], summary_kpis: { query_len: 10 } }, 10).hits[0].evalue
+};
+let emptyJsonThrew = false;
+try { win.loadHitsJsonFromText("empty.json", "   "); } catch (_e) { emptyJsonThrew = true; }
+const bomKpis = win.loadHitsJsonFromText("bom.json", "\uFEFF" + JSON.stringify({ results: [] }));
 const origData = ex.getData();
 const badUpdateEmpty = ex.applySanitizedDashboardUpdate({ query_structure: {} });
 const badUpdateArr = ex.applySanitizedDashboardUpdate({ query_structure: [] });
@@ -676,7 +703,8 @@ win.highlightResidueRange(null, null, "");
 const rangeAfterNull = ex.getState().highlightRange;
 
 console.log(JSON.stringify({
-  urlChecks, badUpdateEmpty, badUpdateArr, dataPreserved,
+  urlChecks, safeNumChecks, emptyJsonThrew, bomTotalHits: bomKpis.total_hits,
+  badUpdateEmpty, badUpdateArr, dataPreserved,
   jsNorm, jsCif, res0ActiveB, res0ActiveA, rangeAfter0, rangeAfterNull
 }));
 """
@@ -684,6 +712,7 @@ console.log(JSON.stringify({
         ["node", "-e", node_probe, str(project_root / "assets" / "dashboard_template.html"), json.dumps(raw_hits_fixture), wrapped_cif],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
@@ -696,6 +725,14 @@ console.log(JSON.stringify({
     assert out["urlChecks"]["creds"] is False
     assert out["urlChecks"]["validRcsb"] is True
     assert out["urlChecks"]["validPort443"] is True
+    assert out["safeNumChecks"]["nullFallback"] == 1000
+    assert out["safeNumChecks"]["emptyFallback"] == 1000
+    assert out["safeNumChecks"]["boolFallback"] == 1000
+    assert out["safeNumChecks"]["arrFallback"] == 1000
+    assert out["safeNumChecks"]["zeroPreserved"] == 0
+    assert out["safeNumChecks"]["sanitizedNullEval"] == 1000
+    assert out["emptyJsonThrew"] is True
+    assert out["bomTotalHits"] == 0
     assert out["badUpdateEmpty"] is False
     assert out["badUpdateArr"] is False
     assert out["dataPreserved"] is True

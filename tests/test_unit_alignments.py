@@ -215,3 +215,52 @@ def test_visualize_alignments_cli_bom_and_empty_output(tmp_path: Path, capsys) -
     captured_err = capsys.readouterr()
     assert captured_err.out == ""
     assert "--output" in captured_err.err
+
+
+def test_boolean_metrics_and_null_qlen_fallback_parity() -> None:
+    raw = {
+        "results": [
+            {
+                "db": "pdb100",
+                "alignments": [
+                    {
+                        "target": "   ",
+                        "eval": False,
+                        "prob": True,
+                        "seqId": True,
+                        "score": True,
+                        "qStartPos": True,
+                        "qEndPos": 30,
+                        "qLen": True,
+                        "alnLength": True,
+                    },
+                    {
+                        "target": "1UBQ_A Fallback qlen hit [Homo sapiens]",
+                        "eval": 1e-10,
+                        "prob": 0.95,
+                        "seqId": 0.45,
+                        "qStartPos": -5,
+                        "qEndPos": 29,
+                        "qLen": None,
+                        "qlen": 60,
+                        "alnLength": 30,
+                    },
+                ],
+            }
+        ]
+    }
+    hits = visualize_alignments.extract_and_normalize_hits(raw)
+    assert len(hits) == 2
+    # Valid hit sorts first; boolean eval=False must NOT coerce to 0.0
+    assert hits[0]["accession"] == "1UBQ_A"
+    assert hits[0]["q_cov_pct"] == 50.0
+    assert hits[0]["q_cov_display"] == "50.0%"
+
+    bad_hit = hits[1]
+    assert bad_hit["target_id"] == "unknown"
+    assert bad_hit["evalue"] == visualize_alignments.DEFAULT_EVALUE
+    assert bad_hit["prob"] == 0.0
+    assert bad_hit["seq_identity_pct"] == 0.0
+    assert bad_hit["score"] == 0.0
+    assert bad_hit["q_cov_display"] == "N/A"
+    assert bad_hit["aln_len"] == 0

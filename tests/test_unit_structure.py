@@ -292,3 +292,78 @@ def test_mmcif_comments_and_multiline_semicolon_fields(tmp_path: Path) -> None:
     assert meta["residue_count"] == 2
     assert meta["atom_count"] == 2
     assert [pt["res"] for pt in meta["ca_trace"]] == [1, 2]
+
+
+def test_mmcif_unquoted_primes_ss_precedence_and_stripped_pdb(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cif_file = tmp_path / "primes_and_ss.cif"
+    cif_file.write_text(
+        "\n".join(
+            [
+                "data_PRIMES",
+                "loop_",
+                "_struct_conf.conf_type_id",
+                "_struct_conf.beg_auth_asym_id",
+                "_struct_conf.beg_label_seq_id",
+                "_struct_conf.end_label_seq_id",
+                "HELX_P A 1 2",
+                "HELX_P A 1 999999999",
+                "loop_",
+                "_struct_sheet_range.beg_auth_asym_id",
+                "_struct_sheet_range.beg_label_seq_id",
+                "_struct_sheet_range.end_label_seq_id",
+                "A 1 2",
+                "loop_",
+                "_atom_site.group_PDB",
+                "_atom_site.label_atom_id",
+                "_atom_site.label_comp_id",
+                "_atom_site.auth_asym_id",
+                "_atom_site.label_seq_id",
+                "_atom_site.Cartn_x",
+                "_atom_site.Cartn_y",
+                "_atom_site.Cartn_z",
+                "_atom_site.B_iso_or_equiv",
+                "_atom_site.type_symbol",
+                "_atom_site.auth_atom_id",
+                "ATOM C5' DA A 1 1.0 2.0 3.0 42.5 C C5'",
+                "ATOM P DA A 1 1.5 2.5 3.5 42.5 P P",
+                "ATOM O3' DA A 2 4.8 2.1 3.2 44.0 O O3'",
+                "ATOM P DA A 2 5.2 2.4 3.6 44.0 P P",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    meta = visualize_structure.parse_structure_metadata(cif_file)
+    assert meta["atom_count"] == 4
+    assert meta["residue_count"] == 2
+    # HELIX must take precedence over SHEET even when _struct_sheet_range follows _struct_conf
+    assert [pt["ss"] for pt in meta["ca_trace"]] == ["H", "H"]
+    assert {at["n"] for at in meta["atoms"]} == {"C5'", "P", "O3'"}
+
+    # PDB lines with stripped trailing whitespace still parse B-factor and 1-char element
+    pdb_file = tmp_path / "stripped_ws.pdb"
+    pdb_file.write_text(
+        "\n".join(
+            [
+                "HELIX    1  H1 ALA A    1  GLY A   2",
+                "ATOM      1  CA  ALA A   1       1.000   2.000   3.000  1.00 88.5",
+                "ATOM      2  CA  GLY A   2       4.800   2.100   3.200  1.00 91.50          C",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    pdb_meta = visualize_structure.parse_structure_metadata(pdb_file)
+    assert pdb_meta["atom_count"] == 2
+    assert pdb_meta["mean_bfactor"] == 90.0
+    assert [pt["ss"] for pt in pdb_meta["ca_trace"]] == ["H", "H"]
+
+    # CLI catches OSError cleanly without traceback
+    def _raise_perm(_path: str | Path) -> dict:
+        raise PermissionError("Access denied")
+
+    monkeypatch.setattr(visualize_structure, "parse_structure_metadata", _raise_perm)
+    assert visualize_structure.main([str(pdb_file)]) == 1
