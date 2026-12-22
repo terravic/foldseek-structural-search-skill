@@ -367,3 +367,53 @@ def test_mmcif_unquoted_primes_ss_precedence_and_stripped_pdb(
 
     monkeypatch.setattr(visualize_structure, "parse_structure_metadata", _raise_perm)
     assert visualize_structure.main([str(pdb_file)]) == 1
+
+
+def test_secondary_structure_interval_index_resists_span_amplification_dos(tmp_path: Path) -> None:
+    lines = [
+        "data_SS_DOS",
+        "loop_",
+        "_struct_conf.conf_type_id",
+        "_struct_conf.beg_auth_asym_id",
+        "_struct_conf.beg_label_seq_id",
+        "_struct_conf.end_label_seq_id",
+        "HELX_P A 1 2",
+        "HELX_P A 1000001 1000010",
+        f"HELX_P A {'9' * 4000} {'9' * 4000}",
+    ]
+    # 1,000 accepted 100,000-residue spans across distinct chains would previously allocate >100M dict entries (OOM)
+    for idx in range(1000):
+        lines.append(f"HELX_P C{idx} 1 100000")
+    lines.extend(
+        [
+            "loop_",
+            "_struct_sheet_range.beg_auth_asym_id",
+            "_struct_sheet_range.beg_label_seq_id",
+            "_struct_sheet_range.end_label_seq_id",
+            "A 1 3",
+            "loop_",
+            "_atom_site.group_PDB",
+            "_atom_site.label_atom_id",
+            "_atom_site.label_comp_id",
+            "_atom_site.auth_asym_id",
+            "_atom_site.label_seq_id",
+            "_atom_site.Cartn_x",
+            "_atom_site.Cartn_y",
+            "_atom_site.Cartn_z",
+            "_atom_site.B_iso_or_equiv",
+            "_atom_site.type_symbol",
+            "ATOM CA ALA A 1 1.0 2.0 3.0 80.0 C",
+            "ATOM CA GLY A 2 4.8 2.1 3.2 82.0 C",
+            "ATOM CA VAL A 3 8.6 2.2 3.4 84.0 C",
+            "ATOM CA LEU A 4 12.4 2.3 3.6 86.0 C",
+            "ATOM CA ILE A 1000005 16.2 2.4 3.8 88.0 C",
+            "ATOM CA SER C999 50000 20.0 2.5 4.0 90.0 C",
+            "ATOM CA THR C999 100001 23.8 2.6 4.2 92.0 C",
+        ]
+    )
+    cif_file = tmp_path / "ss_dos.cif"
+    cif_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    meta = visualize_structure.parse_structure_metadata(cif_file)
+    assert [pt["ss"] for pt in meta["ca_trace"]] == ["H", "H", "E", "C", "C", "H", "C"]
+    assert [at["ss"] for at in meta["atoms"]] == ["H", "H", "E", "C", "C", "H", "C"]

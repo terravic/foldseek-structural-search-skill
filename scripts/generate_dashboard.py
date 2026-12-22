@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import base64
 from datetime import datetime, timezone
+import errno
 import hashlib
 import html
 import json
@@ -31,6 +32,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 from typing import Any
@@ -188,6 +190,88 @@ def compute_app_script_csp_hash(template_html: str) -> str:
     return f"'sha256-{encoded}'"
 
 
+def validate_output_file_path(
+    path: str | Path,
+    label: str,
+    flag: str,
+    *,
+    dir_fd: int | None = None,
+) -> Path:
+    """Validate that an output file path is non-empty, NUL-free, not a symlink, and regular if present."""
+    raw = str(path)
+    if "\x00" in raw:
+        raise ValueError(f"{label} ({flag}) contains an embedded NUL byte.")
+    if not raw.strip():
+        raise ValueError(f"{label} ({flag}) must be a non-empty file path.")
+    resolved = Path(raw)
+    if dir_fd is not None:
+        leaf_name = resolved.name
+        if not leaf_name or leaf_name in (".", ".."):
+            raise ValueError(f"{label} '{path}' must specify a file name.")
+        lstat_target: str | Path = leaf_name
+    else:
+        lstat_target = resolved
+    try:
+        st = os.lstat(lstat_target, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return resolved
+    if stat.S_ISLNK(st.st_mode):
+        raise ValueError(f"{label} '{path}' must not be a symbolic link.")
+    if stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"{label} '{path}' exists and is a directory.")
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(
+            f"{label} '{path}' exists and is not a regular file (special file or device)."
+        )
+    return resolved
+
+
+def write_text_safely(
+    path: str | Path,
+    content: str,
+    *,
+    label: str = "Output path",
+    flag: str = "--output",
+    newline: str | None = None,
+    dir_fd: int | None = None,
+) -> Path:
+    """Write UTF-8 text via a symlink- and special-file-safe file descriptor."""
+    out_path = validate_output_file_path(path, label, flag, dir_fd=dir_fd)
+    if dir_fd is None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        open_target: str | Path = out_path
+    else:
+        open_target = out_path.name
+    open_flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    try:
+        fd = os.open(open_target, open_flags, 0o644, dir_fd=dir_fd)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", errno.ELOOP)):
+            raise ValueError(f"{label} '{out_path}' must not be a symbolic link.") from exc
+        if exc.errno in (errno.ENXIO, errno.EISDIR):
+            raise ValueError(f"{label} '{out_path}' is not a regular writable file.") from exc
+        raise
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(
+                f"{label} '{out_path}' is not a regular file (special file or device)."
+            )
+    except BaseException:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, "w", encoding="utf-8", newline=newline) as handle:
+        handle.truncate(0)
+        handle.write(content)
+    return out_path
+
+
 def build_dashboard(
     input_structure: str | Path,
     results_json: dict[str, Any] | str | Path | None = None,
@@ -197,6 +281,7 @@ def build_dashboard(
     *,
     query_meta: dict[str, Any] | None = None,
     analytics: dict[str, Any] | None = None,
+    dir_fd: int | None = None,
 ) -> Path:
     """Compile query coordinates and Foldseek alignments into a standalone HTML5 dashboard.
 
@@ -208,15 +293,17 @@ def build_dashboard(
         template_path: Optional override path to `dashboard_template.html`.
         query_meta: Optional pre-parsed structure metadata to avoid duplicate disk parsing.
         analytics: Optional pre-computed alignment analytics to avoid duplicate normalization.
+        dir_fd: Optional pinned parent directory file descriptor on POSIX platforms.
 
     Returns:
         Path to the written standalone `.html` dashboard file.
     """
-    if not str(output_html).strip():
-        raise ValueError("Output HTML path (--output) must be a non-empty file path.")
-    out_path = Path(output_html)
-    if out_path.exists() and out_path.is_dir():
-        raise ValueError(f"Output HTML path '{output_html}' exists and is a directory.")
+    out_path = validate_output_file_path(
+        output_html,
+        "Output HTML path",
+        "--output",
+        dir_fd=dir_fd,
+    )
 
     if template_path is not None:
         if not str(template_path).strip():
@@ -250,8 +337,14 @@ def build_dashboard(
         template_html,
     )
 
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(rendered_html, encoding="utf-8", newline="\n")
+    write_text_safely(
+        out_path,
+        rendered_html,
+        label="Output HTML path",
+        flag="--output",
+        newline="\n",
+        dir_fd=dir_fd,
+    )
     LOGGER.info("Generated standalone Foldseek dashboard at %s", out_path)
     return out_path
 

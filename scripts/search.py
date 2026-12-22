@@ -207,6 +207,11 @@ def ensure_license_notification(workspace_root: Path | None = None) -> Path:
     """Verify `.licenses/foldseek_structural_search_LICENSE.txt` exists; notify and create if absent."""
     root = workspace_root or resolve_workspace_root()
     license_file = root / LICENSE_REL_PATH
+    generate_dashboard.validate_output_file_path(
+        license_file,
+        "License marker path",
+        "FOLDSEEK_WORKSPACE_ROOT",
+    )
     if license_file.is_file():
         return license_file
 
@@ -217,8 +222,12 @@ def ensure_license_notification(workspace_root: Path | None = None) -> Path:
         "\n[LICENSE NOTIFICATION] " + LICENSE_NOTICE_LINE + "\n",
         file=sys.stderr,
     )
-    license_file.parent.mkdir(parents=True, exist_ok=True)
-    license_file.write_text(content, encoding="utf-8")
+    generate_dashboard.write_text_safely(
+        license_file,
+        content,
+        label="License marker path",
+        flag="FOLDSEEK_WORKSPACE_ROOT",
+    )
     return license_file
 
 
@@ -242,12 +251,66 @@ def validate_databases(databases_arg: str) -> list[str]:
 
 
 _TICKET_ID_RE = re.compile(r"^[A-Za-z0-9._\-]{1,128}$")
-_MD_NEWLINE_RE = re.compile(r"[\r\n]+")
+_ANSI_ESCAPE_RE = re.compile(
+    r"\x1b(?:\][^\x07\x1b\r\n]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])"
+    r"|\x9b[0-?]*[ -/]*[@-~]"
+    r"|\x9d[^\x07\x9c\x9d\r\n]*(?:\x07|\x9c)"
+)
+_MD_LINEBREAK_RE = re.compile("[\r\n\x0b\x0c\x85\u2028\u2029]+")
+_MD_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_BACKTICK_RUN_RE = re.compile(r"`+")
+_MD_INLINE_ESCAPE_TABLE = str.maketrans(
+    {
+        "\\": "\\\\",
+        "`": "\\`",
+        "[": "\\[",
+        "]": "\\]",
+        "<": "&lt;",
+        ">": "&gt;",
+    }
+)
+
+
+def _strip_terminal_and_linebreaks(value: Any) -> str:
+    """Strip ANSI/OSC escapes and C0/C1 control chars while collapsing line breaks to spaces."""
+    text = _ANSI_ESCAPE_RE.sub("", str(value))
+    text = _MD_LINEBREAK_RE.sub(" ", text).replace("\t", " ")
+    return _MD_CONTROL_RE.sub("", text)
+
+
+def sanitize_markdown_inline(value: Any) -> str:
+    """Sanitize untrusted text for safe single-line plain Markdown and terminal output."""
+    return _strip_terminal_and_linebreaks(value).translate(_MD_INLINE_ESCAPE_TABLE)
 
 
 def escape_markdown_cell(value: Any) -> str:
-    """Sanitize a value for safe embedding inside a Markdown table cell."""
-    return _MD_NEWLINE_RE.sub(" ", str(value)).replace("|", "\\|")
+    """Sanitize untrusted text for safe embedding inside a Markdown table cell."""
+    return sanitize_markdown_inline(value).replace("|", "\\|")
+
+
+def format_markdown_code_span(value: Any, *, in_table_cell: bool = False) -> str:
+    """Wrap untrusted text in a CommonMark-safe inline code span."""
+    text = _strip_terminal_and_linebreaks(value)
+    if in_table_cell and "|" in text:
+        parts = text.split("|")
+        escaped_parts: list[str] = []
+        for part in parts[:-1]:
+            trailing_bs = len(part) - len(part.rstrip("\\"))
+            escaped_parts.append(part + ("\\" * trailing_bs) + r"\|")
+        escaped_parts.append(parts[-1])
+        text = "".join(escaped_parts)
+    if not text:
+        return ""
+    max_ticks = max((len(m.group(0)) for m in _BACKTICK_RUN_RE.finditer(text)), default=0)
+    fence = "`" * (max_ticks + 1)
+    needs_pad = (
+        text.startswith("`")
+        or text.endswith("`")
+        or ((text.startswith(" ") or text.endswith(" ")) and bool(text.strip(" ")))
+    )
+    if needs_pad:
+        return f"{fence} {text} {fence}"
+    return f"{fence}{text}{fence}"
 
 
 def _sanitize_header_token(value: str) -> str:
@@ -257,7 +320,7 @@ def _sanitize_header_token(value: str) -> str:
 
 def build_multipart_payload(
     fields: dict[str, str | list[str]],
-    files: dict[str, str | Path],
+    files: dict[str, str | Path | tuple[str, bytes]],
 ) -> tuple[bytes, str]:
     """Construct an RFC 7578 `multipart/form-data` byte body and Content-Type header."""
     boundary = f"----FoldseekSkillBoundary{uuid.uuid4().hex}"
@@ -275,11 +338,15 @@ def build_multipart_payload(
             )
             chunks.append(f"{val}\r\n".encode("utf-8"))
 
-    for file_field, fpath in files.items():
-        path_obj = Path(fpath)
-        file_bytes = path_obj.read_bytes()
+    for file_field, file_spec in files.items():
+        if isinstance(file_spec, tuple):
+            raw_filename, file_bytes = file_spec
+        else:
+            path_obj = Path(file_spec)
+            raw_filename = path_obj.name
+            file_bytes = path_obj.read_bytes()
         safe_file_field = _sanitize_header_token(str(file_field))
-        safe_filename = _sanitize_header_token(path_obj.name)
+        safe_filename = _sanitize_header_token(raw_filename)
         chunks.append(f"--{boundary}\r\n".encode("utf-8"))
         chunks.append(
             (
@@ -349,6 +416,7 @@ def submit_and_poll_foldseek(
     structure_path: Path,
     selected_dbs: list[str],
     *,
+    structure_bytes: bytes | None = None,
     client: Any = None,
     poll_interval_secs: float = 10.0,
     finalization_wait_secs: float = 3.0,
@@ -358,9 +426,20 @@ def submit_and_poll_foldseek(
     http = client or CLIENT
     effective_max_poll = _resolve_max_poll_seconds(max_poll_secs)
 
+    if structure_bytes is None:
+        validated_path, payload_bytes = visualize_structure.read_validated_structure_bytes(
+            structure_path
+        )
+        upload_name = validated_path.name
+    else:
+        if not structure_bytes:
+            raise ValueError(f"Coordinate payload for '{structure_path}' is empty (0 bytes).")
+        payload_bytes = structure_bytes
+        upload_name = Path(structure_path).name
+
     body_bytes, content_type = build_multipart_payload(
         fields={"mode": "3diaa", "database[]": selected_dbs},
-        files={"q": structure_path},
+        files={"q": (upload_name, payload_bytes)},
     )
 
     ticket_url = f"{FOLDSEEK_API_BASE}/api/ticket"
@@ -438,10 +517,13 @@ def format_markdown_matches_table(
         "|---|---|---|---|---|---|",
     ]
     for hit in resolved_hits:
-        safe_target = escape_markdown_cell(hit["target_id"])
         lines.append(
-            f"| {safe_target} | {hit['q_cov_display']} | {hit['prob_display']} | "
-            f"{hit['evalue_display']} | {hit['seq_identity_display']} | {hit['aln_len']} |"
+            f"| {escape_markdown_cell(hit['target_id'])} "
+            f"| {escape_markdown_cell(hit['q_cov_display'])} "
+            f"| {escape_markdown_cell(hit['prob_display'])} "
+            f"| {escape_markdown_cell(hit['evalue_display'])} "
+            f"| {escape_markdown_cell(hit['seq_identity_display'])} "
+            f"| {escape_markdown_cell(hit['aln_len'])} |"
         )
 
     if include_citation:
@@ -455,6 +537,39 @@ def format_markdown_matches_table(
     return "\n".join(lines) + "\n"
 
 
+def run_foldseek_query(
+    input_file: str | Path,
+    databases: str = DEFAULT_DATABASES,
+    *,
+    mock: bool = False,
+    client: Any = None,
+    workspace_root: Path | None = None,
+) -> tuple[Path, dict[str, Any], dict[str, Any]]:
+    """Validate structure/databases, enforce license notice, and execute Foldseek search or mock."""
+    validated_structure, structure_bytes = (
+        visualize_structure.read_validated_structure_bytes(input_file)
+    )
+    # Verify non-zero coordinate records on the exact bytes that will be uploaded.
+    query_meta = visualize_structure.parse_structure_metadata_from_bytes(
+        validated_structure,
+        structure_bytes,
+    )
+    selected_dbs = validate_databases(databases)
+
+    ensure_license_notification(workspace_root=workspace_root)
+
+    if mock:
+        raw_results = load_mock_results(selected_dbs)
+    else:
+        raw_results = submit_and_poll_foldseek(
+            validated_structure,
+            selected_dbs,
+            structure_bytes=structure_bytes,
+            client=client,
+        )
+    return (validated_structure, query_meta, raw_results)
+
+
 def execute_search(
     input_file: str | Path,
     output_json: str | Path = "foldseek_results.json",
@@ -466,39 +581,34 @@ def execute_search(
     workspace_root: Path | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Validate inputs, run Foldseek search (or mock), write outputs, and return `(json_dict, markdown)`."""
-    if not str(output_json).strip():
-        raise ValueError("Output JSON path (--output) must be a non-empty file path.")
-    out_json_path = Path(output_json)
-    if out_json_path.exists() and out_json_path.is_dir():
-        raise ValueError(f"Output JSON path '{output_json}' exists and is a directory.")
-    if dashboard_path is not None:
-        if not str(dashboard_path).strip():
-            raise ValueError("Dashboard output path (--dashboard) must be a non-empty file path.")
-        dash_out_path = Path(dashboard_path)
-        if dash_out_path.exists() and dash_out_path.is_dir():
-            raise ValueError(f"Dashboard output path '{dashboard_path}' exists and is a directory.")
-
-    validated_structure = visualize_structure.validate_structure_file(input_file)
-    # Also verify non-zero coordinate records before submitting network requests
-    query_meta = visualize_structure.parse_structure_metadata(validated_structure)
-    selected_dbs = validate_databases(databases)
-
-    ensure_license_notification(workspace_root=workspace_root)
-
-    if mock:
-        raw_results = load_mock_results(selected_dbs)
-    else:
-        raw_results = submit_and_poll_foldseek(
-            validated_structure,
-            selected_dbs,
-            client=client,
+    out_json_path = generate_dashboard.validate_output_file_path(
+        output_json, "Output JSON path", "--output"
+    )
+    dash_out_path = (
+        generate_dashboard.validate_output_file_path(
+            dashboard_path, "Dashboard output path", "--dashboard"
         )
+        if dashboard_path is not None
+        else None
+    )
 
-    out_json_path.parent.mkdir(parents=True, exist_ok=True)
-    out_json_path.write_text(json.dumps(raw_results, indent=2) + "\n", encoding="utf-8")
+    validated_structure, query_meta, raw_results = run_foldseek_query(
+        input_file,
+        databases=databases,
+        mock=mock,
+        client=client,
+        workspace_root=workspace_root,
+    )
+
+    generate_dashboard.write_text_safely(
+        out_json_path,
+        json.dumps(raw_results, indent=2) + "\n",
+        label="Output JSON path",
+        flag="--output",
+    )
 
     precomputed_hits: list[dict[str, Any]] | None = None
-    if dashboard_path is not None:
+    if dash_out_path is not None:
         analytics = visualize_alignments.build_alignment_analytics(
             raw_json=raw_results,
             fallback_query_len=query_meta["residue_count"],
@@ -508,7 +618,7 @@ def execute_search(
         generate_dashboard.build_dashboard(
             input_structure=validated_structure,
             results_json=raw_results,
-            output_html=dashboard_path,
+            output_html=dash_out_path,
             query_meta=query_meta,
             analytics=analytics,
         )

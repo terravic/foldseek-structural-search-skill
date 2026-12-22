@@ -24,11 +24,15 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
+import contextlib
+import errno
 from functools import lru_cache, partial
 import http.server
 import json
 import os
 from pathlib import Path
+import stat
 import sys
 from typing import Any
 
@@ -39,7 +43,6 @@ if str(_SCRIPTS_DIR) not in sys.path:
 import generate_dashboard  # noqa: E402
 import search  # noqa: E402
 import visualize_alignments  # noqa: E402
-import visualize_structure  # noqa: E402
 
 
 def compose_synthesis_markdown(
@@ -52,23 +55,25 @@ def compose_synthesis_markdown(
     hits: list[dict[str, Any]] = analytics["hits"]
     clusters: list[dict[str, Any]] = analytics["functional_clusters"]
     md_cell = search.escape_markdown_cell
-    md_inline = lambda value: search._MD_NEWLINE_RE.sub(" ", str(value))
+    md_inline = search.sanitize_markdown_inline
+    md_code = search.format_markdown_code_span
+    md_code_cell = partial(search.format_markdown_code_span, in_table_cell=True)
 
     lines: list[str] = [
-        f"# Foldseek 3D Structural Search Report: `{md_inline(query_meta['filename'])}`",
+        f"# Foldseek 3D Structural Search Report: {md_code(query_meta['filename'])}",
         "",
         "## 1. Executive Summary",
         "",
         "| Metric | Value |",
         "|---|---|",
-        f"| Query Coordinate File | `{md_cell(query_meta['filename'])}` (`{md_cell(query_meta['extension'])}`) |",
+        f"| Query Coordinate File | {md_code_cell(query_meta['filename'])} ({md_code_cell(query_meta['extension'])}) |",
         f"| Detected Chains / Length | {md_cell(', '.join(query_meta['chains']) or 'A')} ({kpis['query_len']} residues, {query_meta['atom_count']} atoms) |",
         f"| Mean Query B-factor / pLDDT | {query_meta['mean_bfactor']:.2f} (range {query_meta['min_bfactor']:.2f} - {query_meta['max_bfactor']:.2f}) |",
         f"| Searched Databases | {md_cell(', '.join(kpis['databases_searched']) or 'N/A')} |",
         f"| Total Structural Hits | {kpis['total_hits']} |",
         f"| High-Confidence Homologs (`Prob >= 0.90`) | {kpis['high_confidence_hits']} |",
         f"| Remote Twilight-Zone Homologs (`Prob >= 0.80`, `Seq ID < 30%`) | {kpis['twilight_zone_hits']} |",
-        f"| Best Hit (`Rank 1`) | `{md_cell(kpis['best_hit_accession'])}` (E-value `{md_cell(kpis['best_hit_evalue'])}`) |",
+        f"| Best Hit (`Rank 1`) | {md_code_cell(kpis['best_hit_accession'])} (E-value {md_code_cell(kpis['best_hit_evalue'])}) |",
         "",
         "## 2. Top Structural Homologues",
         "",
@@ -80,7 +85,7 @@ def compose_synthesis_markdown(
     else:
         for h in top_hits:
             lines.append(
-                f"- **Rank {h['rank']}: `{md_inline(h['accession'])}`** (`{md_inline(h['database'])}`) - "
+                f"- **Rank {h['rank']}: {md_code(h['accession'])}** ({md_code(h['database'])}) - "
                 f"{md_inline(h['description'])}. "
                 f"`Prob = {h['prob_display']}`, `Q-Cov = {h['q_cov_display']}` "
                 f"(residues {h['q_start']}-{h['q_end']}), "
@@ -101,7 +106,7 @@ def compose_synthesis_markdown(
     else:
         for h in twilight_hits:
             lines.append(
-                f"- **`{md_inline(h['accession'])}`** (`{md_inline(h['database'])}`): {md_inline(h['description'])} - "
+                f"- **{md_code(h['accession'])}** ({md_code(h['database'])}): {md_inline(h['description'])} - "
                 f"`Prob = {h['prob_display']}`, `Seq Identity = {h['seq_identity_display']}`, "
                 f"`Q-Cov = {h['q_cov_display']}`, `E-value = {h['evalue_display']}`."
             )
@@ -118,7 +123,7 @@ def compose_synthesis_markdown(
         )
         for cl in clusters:
             lines.append(
-                f"| {md_cell(cl['label'])} | {cl['count']} | {cl['mean_prob']:.3f} | `{md_cell(cl.get('top_accession', ''))}` |"
+                f"| {md_cell(cl['label'])} | {cl['count']} | {cl['mean_prob']:.3f} | {md_code_cell(cl.get('top_accession', ''))} |"
             )
 
     lines.extend(
@@ -136,6 +141,53 @@ def compose_synthesis_markdown(
     return "\n".join(lines)
 
 
+@contextlib.contextmanager
+def _open_safe_output_dir(out_dir: Path) -> Iterator[int | None]:
+    """Create `out_dir` if absent, reject symlinks/non-dirs, and pin via `dir_fd` on POSIX."""
+    if out_dir.is_symlink():
+        raise ValueError(f"Output directory '{out_dir}' must not be a symbolic link.")
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except FileExistsError as exc:
+        raise ValueError(f"Output directory '{out_dir}' exists and is not a directory.") from exc
+    st = os.lstat(out_dir)
+    if stat.S_ISLNK(st.st_mode):
+        raise ValueError(f"Output directory '{out_dir}' must not be a symbolic link.")
+    if not stat.S_ISDIR(st.st_mode):
+        raise ValueError(f"Output directory '{out_dir}' exists and is not a directory.")
+
+    if (
+        os.open in os.supports_dir_fd
+        and os.lstat in os.supports_dir_fd
+        and hasattr(os, "O_DIRECTORY")
+        and hasattr(os, "O_NOFOLLOW")
+    ):
+        dir_flags = (
+            os.O_RDONLY
+            | os.O_DIRECTORY
+            | os.O_NOFOLLOW
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+        try:
+            dir_fd = os.open(out_dir, dir_flags)
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, getattr(errno, "EMLINK", errno.ELOOP)):
+                raise ValueError(
+                    f"Output directory '{out_dir}' must not be a symbolic link."
+                ) from exc
+            if exc.errno == errno.ENOTDIR:
+                raise ValueError(
+                    f"Output directory '{out_dir}' exists and is not a directory."
+                ) from exc
+            raise
+        try:
+            yield dir_fd
+        finally:
+            os.close(dir_fd)
+    else:
+        yield None
+
+
 def run_pipeline(
     input_file: str | Path,
     output_dir: str | Path,
@@ -146,47 +198,79 @@ def run_pipeline(
     workspace_root: Path | None = None,
 ) -> dict[str, Path]:
     """Execute full Foldseek search, Markdown synthesis, and dashboard generation pipeline."""
-    if not str(output_dir).strip():
+    raw_out_dir = str(output_dir)
+    if "\x00" in raw_out_dir:
+        raise ValueError("Output directory (--output_dir) contains an embedded NUL byte.")
+    if not raw_out_dir.strip():
         raise ValueError("Output directory (--output_dir) must be a non-empty path.")
-    out_dir = Path(output_dir)
+    out_dir = Path(raw_out_dir)
+    if out_dir.is_symlink():
+        raise ValueError(f"Output directory '{output_dir}' must not be a symbolic link.")
     if out_dir.exists() and not out_dir.is_dir():
         raise ValueError(f"Output directory '{output_dir}' exists and is not a directory.")
 
-    validated_structure = visualize_structure.validate_structure_file(input_file)
-    query_meta = visualize_structure.parse_structure_metadata(validated_structure)
-    selected_dbs = search.validate_databases(databases)
+    dashboard_path = generate_dashboard.validate_output_file_path(
+        out_dir / "dashboard.html",
+        "Output HTML path",
+        "--output_dir",
+    )
+    raw_input = str(input_file).strip()
+    if raw_input and "\x00" not in raw_input:
+        pre_stem = Path(raw_input).stem
+        if pre_stem:
+            generate_dashboard.validate_output_file_path(
+                out_dir / f"{pre_stem}_foldseek_results.json",
+                "Output JSON path",
+                "--output_dir",
+            )
+            generate_dashboard.validate_output_file_path(
+                out_dir / f"{pre_stem}_foldseek_results.md",
+                "Output Markdown path",
+                "--output_dir",
+            )
 
-    search.ensure_license_notification(workspace_root=workspace_root)
+    validated_structure, query_meta, raw_results = search.run_foldseek_query(
+        input_file,
+        databases=databases,
+        mock=mock,
+        workspace_root=workspace_root,
+    )
 
-    out_dir.mkdir(parents=True, exist_ok=True)
     stem = validated_structure.stem
-
     json_path = out_dir / f"{stem}_foldseek_results.json"
     md_path = out_dir / f"{stem}_foldseek_results.md"
-    dashboard_path = out_dir / "dashboard.html"
 
-    if mock:
-        raw_results = search.load_mock_results(selected_dbs)
-    else:
-        raw_results = search.submit_and_poll_foldseek(validated_structure, selected_dbs)
+    with _open_safe_output_dir(out_dir) as out_dir_fd:
+        generate_dashboard.write_text_safely(
+            json_path,
+            json.dumps(raw_results, indent=2) + "\n",
+            label="Output JSON path",
+            flag="--output_dir",
+            dir_fd=out_dir_fd,
+        )
 
-    json_path.write_text(json.dumps(raw_results, indent=2) + "\n", encoding="utf-8")
+        analytics = visualize_alignments.build_alignment_analytics(
+            raw_json=raw_results,
+            fallback_query_len=query_meta["residue_count"],
+        )
+        md_content = compose_synthesis_markdown(query_meta, analytics, raw_results)
+        generate_dashboard.write_text_safely(
+            md_path,
+            md_content,
+            label="Output Markdown path",
+            flag="--output_dir",
+            dir_fd=out_dir_fd,
+        )
 
-    analytics = visualize_alignments.build_alignment_analytics(
-        raw_json=raw_results,
-        fallback_query_len=query_meta["residue_count"],
-    )
-    md_content = compose_synthesis_markdown(query_meta, analytics, raw_results)
-    md_path.write_text(md_content, encoding="utf-8")
-
-    generate_dashboard.build_dashboard(
-        input_structure=validated_structure,
-        results_json=raw_results,
-        output_html=dashboard_path,
-        title=title,
-        query_meta=query_meta,
-        analytics=analytics,
-    )
+        generate_dashboard.build_dashboard(
+            input_structure=validated_structure,
+            results_json=raw_results,
+            output_html=dashboard_path,
+            title=title,
+            query_meta=query_meta,
+            analytics=analytics,
+            dir_fd=out_dir_fd,
+        )
 
     return {
         "json": json_path,

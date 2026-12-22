@@ -23,9 +23,11 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+import heapq
 import itertools
 import json
 import math
+import operator
 from pathlib import Path
 import re
 import sys
@@ -222,16 +224,8 @@ def _is_literal_one_percent(hit: dict[str, Any]) -> bool:
 
 def normalize_seq_identity(hit: dict[str, Any]) -> tuple[float, str]:
     """Normalize fractional `[0, 1]` or percentage `[0, 100]` sequence identity."""
-    raw_val = _first_present(hit, ("seqId", "seqIdentity", "fident", "pident"))
-    if raw_val is None or isinstance(raw_val, bool):
-        return (0.0, "0.0%")
-
-    try:
-        val = float(raw_val)
-    except (TypeError, ValueError):
-        return (0.0, "0.0%")
-
-    if val < 0.0 or not math.isfinite(val):
+    val = _finite_float(hit, "seqId", "seqIdentity", "fident", "pident", default=-1.0)
+    if val < 0.0:
         return (0.0, "0.0%")
 
     if val > 1.0:
@@ -309,10 +303,10 @@ def flatten_raw_alignments(raw_json: dict[str, Any]) -> list[tuple[str, dict[str
             continue
 
         for item in iterable:
-            entries = item if isinstance(item, list) else [item]
-            for entry in entries:
-                if isinstance(entry, dict):
-                    collected.append((db_name, entry))
+            if isinstance(item, dict):
+                collected.append((db_name, item))
+            elif isinstance(item, list):
+                collected.extend((db_name, entry) for entry in item if isinstance(entry, dict))
     return collected
 
 
@@ -330,12 +324,14 @@ def extract_and_normalize_hits(
         List of normalized hit dictionaries matching `dashboard_payload_schema.json`.
     """
     flattened = flatten_raw_alignments(raw_json)
-    annotated_pairs = [(extract_evalue(hit), idx, db_name, hit) for idx, (db_name, hit) in enumerate(flattened)]
-    annotated_pairs.sort(key=lambda item: (item[0], item[1]))
-    capped = annotated_pairs[: max(0, max_hits)]
+    capped = heapq.nsmallest(
+        max(0, max_hits),
+        ((extract_evalue(hit), db_name, hit) for db_name, hit in flattened),
+        key=operator.itemgetter(0),
+    )
 
     normalized: list[dict[str, Any]] = []
-    for rank_idx, (evalue, _orig_idx, group_db, hit) in enumerate(capped, start=1):
+    for rank_idx, (evalue, group_db, hit) in enumerate(capped, start=1):
         target_id = str(hit.get("target") or hit.get("tId") or "").strip() or "unknown"
         database = str(hit.get("db") or "").strip() or group_db
         accession, description, organism = parse_target_annotation(target_id)
@@ -452,9 +448,7 @@ def _extract_theme_phrase(description: str, accession: str) -> list[str]:
             continue
         meaningful.append(lower)
 
-    candidates: list[str] = []
-    for i in range(len(meaningful) - 1):
-        candidates.append(f"{meaningful[i]} {meaningful[i + 1]}")
+    candidates = [f"{a} {b}" for a, b in itertools.pairwise(meaningful)]
     candidates.extend(meaningful)
     return candidates
 
@@ -526,6 +520,27 @@ def cluster_functional_annotations(
     return clusters[:max_clusters]
 
 
+def _collect_searched_databases(
+    raw_json: dict[str, Any],
+    db_breakdown: list[dict[str, Any]],
+) -> list[str]:
+    """Collect unique searched database names, retaining 0-hit databases from `raw_json["results"]`."""
+    dbs: list[str] = []
+    results = raw_json.get("results") if isinstance(raw_json, dict) else None
+    if isinstance(results, list):
+        for group in results:
+            if not isinstance(group, dict):
+                continue
+            raw_db = group.get("db")
+            if not raw_db:
+                continue
+            db_str = str(raw_db).strip()
+            if db_str:
+                dbs.append(db_str)
+    dbs.extend(item["database"] for item in db_breakdown)
+    return list(dict.fromkeys(dbs))
+
+
 def build_alignment_analytics(
     raw_json: dict[str, Any],
     fallback_query_len: int = 0,
@@ -539,19 +554,7 @@ def build_alignment_analytics(
     coverage_profile = compute_residue_coverage_profile(hits, inferred_q_len)
     db_breakdown = summarize_database_breakdown(hits)
     clusters = cluster_functional_annotations(hits)
-
-    # Also collect any searched DBs from raw_json["results"] that returned 0 hits
-    searched_db_map: dict[str, None] = {}
-    results = raw_json.get("results") if isinstance(raw_json, dict) else None
-    if isinstance(results, list):
-        for group in results:
-            if isinstance(group, dict) and group.get("db"):
-                db_str = str(group["db"]).strip()
-                if db_str:
-                    searched_db_map[db_str] = None
-    for item in db_breakdown:
-        searched_db_map[item["database"]] = None
-    searched_dbs = list(searched_db_map)
+    searched_dbs = _collect_searched_databases(raw_json, db_breakdown)
 
     high_conf = sum(1 for h in hits if h["prob"] >= 0.90)
     twilight = sum(

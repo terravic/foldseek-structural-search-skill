@@ -3623,6 +3623,21 @@
         downloadFile("foldseek_alignments.csv", lines.join("\n") + "\n", "text/csv;charset=utf-8");
       }
 
+      function escapeMarkdownCell(value) {
+        return String(value == null ? "" : value)
+          .replace(/\x1b(?:\][^\x07\x1b\r\n]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])|\x9b[0-?]*[ -/]*[@-~]|\x9d[^\x07\x9c\x9d\r\n]*(?:\x07|\x9c)/g, "")
+          .replace(/[\r\n\x0b\x0c\x85\u2028\u2029]+/g, " ")
+          .replace(/\t+/g, " ")
+          .replace(/[\x00-\x1f\x7f-\x9f]/g, "")
+          .replace(/\\/g, "\\\\")
+          .replace(/\|/g, "\\|")
+          .replace(/`/g, "\\`")
+          .replace(/\[/g, "\\[")
+          .replace(/\]/g, "\\]")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;");
+      }
+
       function exportMarkdown() {
         var rows = getFilteredHits();
         var lines = [
@@ -3632,12 +3647,12 @@
         ];
         rows.forEach(function (h) {
           lines.push(
-            "| " + String(h.target_id || "").replace(/[\r\n]+/g, " ").replace(/\|/g, "\\|") +
-            " | " + h.q_cov_display +
-            " | " + h.prob_display +
-            " | " + h.evalue_display +
-            " | " + h.seq_identity_display +
-            " | " + h.aln_len + " |"
+            "| " + escapeMarkdownCell(h.target_id || "") +
+            " | " + escapeMarkdownCell(h.q_cov_display) +
+            " | " + escapeMarkdownCell(h.prob_display) +
+            " | " + escapeMarkdownCell(h.evalue_display) +
+            " | " + escapeMarkdownCell(h.seq_identity_display) +
+            " | " + safeInt(h.aln_len, 0) + " |"
           );
         });
         downloadFile("foldseek_alignments.md", lines.join("\n") + "\n", "text/markdown;charset=utf-8");
@@ -3656,6 +3671,82 @@
       var CHARGED_AA = { K: 1, R: 1, H: 1, D: 1, E: 1, O: 1 };
       var WATER_RESN = { HOH: 1, WAT: 1, H2O: 1, DOD: 1, SOL: 1 };
       var CLIENT_MAX_HEAVY_ATOMS = 8000;
+      var CLIENT_MAX_SS_SPAN = 100000;
+      var CLIENT_MAX_SS_RECORDS = 50000;
+      var CLIENT_MAX_RES_SEQ_ABS = 1000000;
+
+      function createSecondaryStructureIndex() {
+        var raw = Object.create(null);
+        var merged = null;
+        var count = 0;
+
+        function parseBoundedInt(rawStr) {
+          var s = String(rawStr == null ? "" : rawStr).trim();
+          if (!s || s.length > 10 || !/^[+-]?\d+$/.test(s)) { return NaN; }
+          var v = parseInt(s, 10);
+          return Math.abs(v) <= CLIENT_MAX_RES_SEQ_ABS ? v : NaN;
+        }
+
+        function addSpan(chain, rawStart, rawEnd, ssCode) {
+          if (count >= CLIENT_MAX_SS_RECORDS) { return; }
+          var start = parseBoundedInt(rawStart);
+          var end = parseBoundedInt(rawEnd);
+          if (isNaN(start) || isNaN(end) || end < start || (end - start) > CLIENT_MAX_SS_SPAN) {
+            return;
+          }
+          var key = ssCode + ":" + chain;
+          if (!raw[key]) { raw[key] = []; }
+          raw[key].push([start, end]);
+          count += 1;
+          merged = null;
+        }
+
+        function ensureMerged() {
+          if (merged !== null) { return; }
+          merged = Object.create(null);
+          Object.keys(raw).forEach(function (key) {
+            var spans = raw[key].slice().sort(function (a, b) {
+              return a[0] !== b[0] ? (a[0] - b[0]) : (a[1] - b[1]);
+            });
+            var starts = [];
+            var ends = [];
+            for (var i = 0; i < spans.length; i++) {
+              var s = spans[i][0], e = spans[i][1];
+              if (starts.length && s <= ends[ends.length - 1] + 1) {
+                if (e > ends[ends.length - 1]) { ends[ends.length - 1] = e; }
+              } else {
+                starts.push(s);
+                ends.push(e);
+              }
+            }
+            merged[key] = { starts: starts, ends: ends };
+          });
+        }
+
+        function inBucket(bucket, resSeq) {
+          if (!bucket) { return false; }
+          var starts = bucket.starts;
+          var lo = 0, hi = starts.length;
+          while (lo < hi) {
+            var mid = (lo + hi) >>> 1;
+            if (starts[mid] <= resSeq) { lo = mid + 1; }
+            else { hi = mid; }
+          }
+          var idx = lo - 1;
+          return idx >= 0 && resSeq <= bucket.ends[idx];
+        }
+
+        return {
+          hasAny: function () { return count > 0; },
+          addSpan: addSpan,
+          lookup: function (chain, resSeq) {
+            ensureMerged();
+            if (inBucket(merged["H:" + chain], resSeq)) { return "H"; }
+            if (inBucket(merged["E:" + chain], resSeq)) { return "E"; }
+            return "C";
+          }
+        };
+      }
 
       function setLoadStatus(msg, isError) {
         var el = document.getElementById("hdr-load-status");
@@ -3721,7 +3812,7 @@
         var molParts = [];
         var method = "";
         var resolution = "";
-        var ssMap = {};
+        var ssIndex = createSecondaryStructureIndex();
         var caByRes = {};
         var oByRes = {};
         var fallbackByRes = {};
@@ -3769,22 +3860,12 @@
           }
           if (rec6 === "HELIX " && line.length > 33) {
             var hChain = (line.slice(19, 20).trim() || "A");
-            var hStart = parseInt(line.slice(21, 25).trim(), 10);
-            var hEnd = parseInt(line.slice(33, 37).trim(), 10);
-            if (!isNaN(hStart) && !isNaN(hEnd) && hEnd >= hStart && (hEnd - hStart) <= 100000) {
-              for (var hr = hStart; hr <= hEnd; hr++) { ssMap[hChain + ":" + hr] = "H"; }
-            }
+            ssIndex.addSpan(hChain, line.slice(21, 25), line.slice(33, 37), "H");
             continue;
           }
           if (rec6 === "SHEET " && line.length > 33) {
             var sChain = (line.slice(21, 22).trim() || "A");
-            var sStart = parseInt(line.slice(22, 26).trim(), 10);
-            var sEnd = parseInt(line.slice(33, 37).trim(), 10);
-            if (!isNaN(sStart) && !isNaN(sEnd) && sEnd >= sStart && (sEnd - sStart) <= 100000) {
-              for (var sr = sStart; sr <= sEnd; sr++) {
-                if (!ssMap[sChain + ":" + sr]) { ssMap[sChain + ":" + sr] = "E"; }
-              }
-            }
+            ssIndex.addSpan(sChain, line.slice(22, 26), line.slice(33, 37), "E");
             continue;
           }
           if (rec6 === "MODEL ") {
@@ -3891,17 +3972,16 @@
           return copy;
         });
 
-        var hasExplicitSS = Object.keys(ssMap).length > 0;
-        if (hasExplicitSS) {
+        if (ssIndex.hasAny()) {
           caTrace.forEach(function (pt) {
-            pt.ss = ssMap[pt.chain + ":" + pt.res] || "C";
+            pt.ss = ssIndex.lookup(pt.chain, pt.res);
           });
         } else {
           var inferred = inferCaSecondaryStructure(caTrace);
           caTrace.forEach(function (pt, idx) { pt.ss = inferred[idx]; });
         }
 
-        var ssLookup = {};
+        var ssLookup = Object.create(null);
         caTrace.forEach(function (pt) { ssLookup[pt.chain + ":" + pt.res] = pt.ss; });
         heavyAtoms.forEach(function (at) { at.ss = ssLookup[at.c + ":" + at.r] || "C"; });
 
@@ -3948,7 +4028,7 @@
         var structTitle = "";
         var method = "";
         var resolution = "";
-        var ssMap = {};
+        var ssIndex = createSecondaryStructureIndex();
         var caByRes = {};
         var oByRes = {};
         var fallbackByRes = {};
@@ -4100,20 +4180,12 @@
                   var cType = cTypeIdx !== undefined ? toks[cTypeIdx] : "HELX_P";
                   if (cType.toUpperCase().indexOf("HELX") === 0 && hBegIdx !== undefined && hEndIdx !== undefined) {
                     var hc = (hChIdx !== undefined && toks[hChIdx] !== "." && toks[hChIdx] !== "?") ? toks[hChIdx] : "A";
-                    var hb = parseInt(toks[hBegIdx], 10), he = parseInt(toks[hEndIdx], 10);
-                    if (!isNaN(hb) && !isNaN(he) && he >= hb && (he - hb) <= 100000) {
-                      for (var r1 = hb; r1 <= he; r1++) { ssMap[hc + ":" + r1] = "H"; }
-                    }
+                    ssIndex.addSpan(hc, toks[hBegIdx], toks[hEndIdx], "H");
                   }
                 } else if (isSheetLoop) {
                   if (sBegIdx !== undefined && sEndIdx !== undefined) {
                     var sc = (sChIdx !== undefined && toks[sChIdx] !== "." && toks[sChIdx] !== "?") ? toks[sChIdx] : "A";
-                    var sb = parseInt(toks[sBegIdx], 10), se = parseInt(toks[sEndIdx], 10);
-                    if (!isNaN(sb) && !isNaN(se) && se >= sb && (se - sb) <= 100000) {
-                      for (var r2 = sb; r2 <= se; r2++) {
-                        if (!ssMap[sc + ":" + r2]) { ssMap[sc + ":" + r2] = "E"; }
-                      }
-                    }
+                    ssIndex.addSpan(sc, toks[sBegIdx], toks[sEndIdx], "E");
                   }
                 } else if (isAtomLoop) {
                   var groupVal = grpIdx !== undefined ? toks[grpIdx].toUpperCase() : "ATOM";
@@ -4205,13 +4277,13 @@
           return copy;
         });
 
-        if (Object.keys(ssMap).length > 0) {
-          caTrace.forEach(function (pt) { pt.ss = ssMap[pt.chain + ":" + pt.res] || "C"; });
+        if (ssIndex.hasAny()) {
+          caTrace.forEach(function (pt) { pt.ss = ssIndex.lookup(pt.chain, pt.res); });
         } else {
           var inferred = inferCaSecondaryStructure(caTrace);
           caTrace.forEach(function (pt, idx) { pt.ss = inferred[idx]; });
         }
-        var ssLookup = {};
+        var ssLookup = Object.create(null);
         caTrace.forEach(function (pt) { ssLookup[pt.chain + ":" + pt.res] = pt.ss; });
         heavyAtoms.forEach(function (at) { at.ss = ssLookup[at.c + ":" + at.r] || "C"; });
 

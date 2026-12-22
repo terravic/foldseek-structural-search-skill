@@ -21,6 +21,7 @@ import http.client
 import http.server
 import io
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -660,12 +661,53 @@ const ctx = vm.createContext({
 });
 const exportedSrc = m[1].replace(
   /initTheme\(\);/,
-  "window.__EXPORTS = { isSafeHttpsUrl, ALLOWED_TARGET_HOSTS, safeNum, sanitizePreNormalizedPayload, normalizeFoldseekHitsClientSide, parseStructureClientSide, applySanitizedDashboardUpdate, isResActive, getState: function(){ return state; }, getData: function(){ return DASHBOARD_DATA; } }; initTheme();"
+  "window.__EXPORTS = { isSafeHttpsUrl, ALLOWED_TARGET_HOSTS, safeNum, escapeMarkdownCell, sanitizePreNormalizedPayload, normalizeFoldseekHitsClientSide, parseStructureClientSide, applySanitizedDashboardUpdate, isResActive, getState: function(){ return state; }, getData: function(){ return DASHBOARD_DATA; } }; initTheme();"
 );
 vm.runInContext(exportedSrc, ctx);
 const ex = win.__EXPORTS;
 
-// 1. Security checks on isSafeHttpsUrl, safeNum, BOM JSON loader & applySanitizedDashboardUpdate
+// 1. Security checks on isSafeHttpsUrl, safeNum, escapeMarkdownCell, BOM JSON loader & applySanitizedDashboardUpdate
+const mdEscaped = ex.escapeMarkdownCell("a\\|b `c` ![x](https://evil.example) <img src=x>\x1b]52;c;abc\x07\u2028next");
+const mdOscRedos = ex.escapeMarkdownCell("\x9d".repeat(10000) + "safe");
+const dosCifLines = [
+  "data_DOS",
+  "loop_",
+  "_struct_conf.conf_type_id",
+  "_struct_conf.beg_auth_asym_id",
+  "_struct_conf.beg_label_seq_id",
+  "_struct_conf.end_label_seq_id",
+  "HELX_P A 1 1",
+  "HELX_P A 1000001 1000010",
+  "HELX_P A " + "9".repeat(4000) + " " + "9".repeat(4000)
+];
+for (let k = 0; k < 200; k++) {
+  dosCifLines.push("HELX_P C" + k + " 1 100000");
+}
+dosCifLines.push(
+  "loop_",
+  "_struct_sheet_range.beg_auth_asym_id",
+  "_struct_sheet_range.beg_label_seq_id",
+  "_struct_sheet_range.end_label_seq_id",
+  "A 1 2",
+  "loop_",
+  "_atom_site.group_PDB",
+  "_atom_site.label_atom_id",
+  "_atom_site.label_comp_id",
+  "_atom_site.auth_asym_id",
+  "_atom_site.label_seq_id",
+  "_atom_site.Cartn_x",
+  "_atom_site.Cartn_y",
+  "_atom_site.Cartn_z",
+  "_atom_site.B_iso_or_equiv",
+  "_atom_site.type_symbol",
+  "ATOM CA ALA A 1 1.0 2.0 3.0 80.0 C",
+  "ATOM CA GLY A 2 4.8 2.1 3.2 82.0 C",
+  "ATOM CA VAL A 3 8.6 2.2 3.4 84.0 C",
+  "ATOM CA LEU A 1000005 12.4 2.3 3.6 86.0 C",
+  "ATOM CA SER C199 50000 16.2 2.4 3.8 88.0 C",
+  "ATOM CA THR C199 100001 20.0 2.5 4.0 90.0 C"
+);
+const jsDosCif = ex.parseStructureClientSide("dos.cif", dosCifLines.join("\n"));
 const urlChecks = {
   protoConstructor: ex.isSafeHttpsUrl("https://constructor/x", ex.ALLOWED_TARGET_HOSTS),
   protoToString: ex.isSafeHttpsUrl("https://toString/x", ex.ALLOWED_TARGET_HOSTS),
@@ -703,7 +745,8 @@ win.highlightResidueRange(null, null, "");
 const rangeAfterNull = ex.getState().highlightRange;
 
 console.log(JSON.stringify({
-  urlChecks, safeNumChecks, emptyJsonThrew, bomTotalHits: bomKpis.total_hits,
+  urlChecks, safeNumChecks, mdEscaped, mdOscRedos, jsDosSs: jsDosCif.ca_trace.map(p => p.ss),
+  emptyJsonThrew, bomTotalHits: bomKpis.total_hits,
   badUpdateEmpty, badUpdateArr, dataPreserved,
   jsNorm, jsCif, res0ActiveB, res0ActiveA, rangeAfter0, rangeAfterNull
 }));
@@ -736,6 +779,14 @@ console.log(JSON.stringify({
     assert out["badUpdateEmpty"] is False
     assert out["badUpdateArr"] is False
     assert out["dataPreserved"] is True
+    assert "\\\\\\|" in out["mdEscaped"]
+    assert "\\`c\\`" in out["mdEscaped"]
+    assert "!\\[x\\]" in out["mdEscaped"]
+    assert "&lt;img src=x&gt;" in out["mdEscaped"]
+    assert "\x1b" not in out["mdEscaped"]
+    assert "\u2028" not in out["mdEscaped"]
+    assert out["mdOscRedos"] == "safe"
+    assert out["jsDosSs"] == ["H", "E", "C", "C", "H", "C"]
 
     # Python-vs-JS hit normalizer parity assertions
     js_hits = out["jsNorm"]["hits"]
@@ -769,3 +820,228 @@ console.log(JSON.stringify({
     assert out["res0ActiveB"] is True
     assert out["res0ActiveA"] is False
     assert out["rangeAfterNull"] is None
+
+
+def test_markdown_and_terminal_injection_hardening(sample_pdb_path: Path) -> None:
+    # Backslash-pipe escaping prevents table-cell breakout across Markdown parsers
+    assert search.escape_markdown_cell("a\\|b") == "a\\\\\\|b"
+    assert search.escape_markdown_cell("a\\\\|b") == "a\\\\\\\\\\|b"
+
+    # ANSI/OSC escapes, C0/C1 controls, Unicode line separators, links/images, and HTML are neutralized
+    payload = (
+        "1UBQ_A\x1b]52;c;SGVsbG8=\x07\x1b[31mRED\x1b[0m\x9b32m "
+        "![exfil](https://evil.example/p.png) <img src=x onerror=alert(1)>\u2028\u2029\x85\x0b\x0cnext"
+    )
+    sanitized = search.escape_markdown_cell(payload)
+    assert "\x1b" not in sanitized
+    assert "\x07" not in sanitized
+    assert "\x9b" not in sanitized
+    assert "\u2028" not in sanitized
+    assert "\u2029" not in sanitized
+    assert "\x85" not in sanitized
+    assert "SGVsbG8=" not in sanitized
+    assert "!\\[exfil\\]" in sanitized
+    assert "<img" not in sanitized
+    assert "&lt;img src=x onerror=alert(1)&gt;" in sanitized
+    assert sanitized.endswith(" next")
+    # Repeated unterminated 8-bit OSC (\x9d) must run in linear time without backtracking ReDoS
+    assert search.escape_markdown_cell("\x9d" * 10_000 + "ok") == "ok"
+
+    # CommonMark code-span dynamic fencing and table-cell pipe escaping
+    assert search.format_markdown_code_span("plain") == "`plain`"
+    assert search.format_markdown_code_span("a`b") == "``a`b``"
+    assert search.format_markdown_code_span("`edge`") == "`` `edge` ``"
+    assert search.format_markdown_code_span(" pad ") == "`  pad  `"
+    assert search.format_markdown_code_span("a\\|b`c", in_table_cell=True) == "``a\\\\\\|b`c``"
+    assert search.format_markdown_code_span("\\" * 10_000 + "a|", in_table_cell=True).endswith("a\\|`")
+    assert search.format_markdown_code_span("") == ""
+
+    # End-to-end synthesis Markdown uses dynamic code spans and escapes untrusted fields
+    query_meta = visualize_structure.parse_structure_metadata(sample_pdb_path)
+    query_meta = dict(query_meta, filename="evil`![x](https://evil.example)`\\|q.pdb", chains=["A\\|B"])
+    evil_raw = {
+        "results": [
+            {
+                "db": "pdb`100",
+                "alignments": [
+                    {
+                        "target": "1UBQ`A\\|X ![img](https://evil.example/t.png) <script>alert(1)</script>\x1b[31m\u2028line2",
+                        "eval": 1e-12,
+                        "prob": 0.99,
+                        "seqId": 0.2,
+                        "qStartPos": 1,
+                        "qEndPos": 55,
+                        "qLen": 60,
+                        "alnLength": 55,
+                    }
+                ],
+            }
+        ]
+    }
+    analytics = visualize_alignments.build_alignment_analytics(
+        evil_raw, fallback_query_len=query_meta["residue_count"]
+    )
+    md = run_pipeline.compose_synthesis_markdown(query_meta, analytics, evil_raw)
+    assert "<script>" not in md
+    assert "\x1b" not in md
+    assert "\u2028" not in md
+    assert "``evil`![x](https://evil.example)`q.pdb``" not in md  # pipe must remain escaped in table
+    assert "``evil`![x](https://evil.example)`\\|q.pdb``" in md
+    assert "``1UBQ`A\\|X``" in md
+    assert "!\\[img\\]" in md
+    for line in md.splitlines():
+        if line.startswith("| Query Coordinate File |"):
+            # Odd backslash runs before internal pipes leave only 3 column delimiters
+            assert len(re.findall(r"(?<!\\)(?:\\\\)*\|", line)) == 3
+
+
+def test_output_path_rejects_symlinks_fifos_and_nul_bytes(
+    sample_pdb_path: Path,
+    isolated_workspace: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    victim = tmp_path / "victim.txt"
+    victim.write_text("KEEP_ME\n", encoding="utf-8")
+
+    # Invalid fdopen arguments must not double-close fd or truncate existing file content
+    with pytest.raises(ValueError):
+        generate_dashboard.write_text_safely(victim, "OVERWRITTEN\n", newline="INVALID")
+    assert victim.read_text(encoding="utf-8") == "KEEP_ME\n"
+
+    sym_existing = tmp_path / "sym_existing.json"
+    sym_existing.symlink_to(victim)
+    sym_dangling = tmp_path / "sym_dangling.html"
+    sym_dangling.symlink_to(tmp_path / "nonexistent_target.html")
+
+    called = {"network": False}
+
+    class _NoNetClient:
+        def fetch_json(self, *_args: Any, **_kwargs: Any) -> Any:
+            called["network"] = True
+            raise AssertionError("Network must not be called for invalid output paths")
+
+    # Reject existing symlink, dangling symlink, and embedded NUL before network upload
+    for bad_out in (sym_existing, sym_dangling, str(tmp_path / "bad\x00.json")):
+        with pytest.raises(ValueError):
+            generate_dashboard.validate_output_file_path(bad_out, "Output", "--output")
+        with pytest.raises(ValueError):
+            search.execute_search(
+                input_file=sample_pdb_path,
+                output_json=bad_out,
+                mock=False,
+                client=_NoNetClient(),
+                workspace_root=isolated_workspace,
+            )
+    assert called["network"] is False
+    assert victim.read_text(encoding="utf-8") == "KEEP_ME\n"
+    assert not (tmp_path / "nonexistent_target.html").exists()
+
+    # Reject FIFO output paths without blocking
+    if hasattr(os, "mkfifo"):
+        fifo_path = tmp_path / "out.fifo"
+        os.mkfifo(fifo_path)
+        with pytest.raises(ValueError, match="regular file"):
+            generate_dashboard.validate_output_file_path(fifo_path, "Output", "--output")
+        with pytest.raises(ValueError, match="regular file"):
+            generate_dashboard.write_text_safely(fifo_path, "payload")
+
+    # Reject symlinked output_dir and pre-planted symlink outputs in run_pipeline
+    sym_dir = tmp_path / "sym_dir"
+    sym_dir.symlink_to(tmp_path)
+    with pytest.raises(ValueError, match="symbolic link"):
+        run_pipeline.run_pipeline(
+            sample_pdb_path, sym_dir, mock=True, workspace_root=isolated_workspace
+        )
+
+    out_dir = tmp_path / "pipe_sym_out"
+    out_dir.mkdir()
+    (out_dir / "dashboard.html").symlink_to(victim)
+    with pytest.raises(ValueError, match="symbolic link"):
+        run_pipeline.run_pipeline(
+            sample_pdb_path, out_dir, mock=True, workspace_root=isolated_workspace
+        )
+    assert victim.read_text(encoding="utf-8") == "KEEP_ME\n"
+
+    # Reject out_dir replaced with a symlink during a long Foldseek query
+    victim_dir = tmp_path / "victim_dir"
+    victim_dir.mkdir()
+    delayed_out_dir = tmp_path / "delayed_out_dir"
+    orig_run_query = search.run_foldseek_query
+
+    def _swap_out_dir_during_query(*args: Any, **kwargs: Any) -> Any:
+        result = orig_run_query(*args, **kwargs)
+        delayed_out_dir.symlink_to(victim_dir)
+        return result
+
+    monkeypatch.setattr(search, "run_foldseek_query", _swap_out_dir_during_query)
+    with pytest.raises(ValueError, match="symbolic link"):
+        run_pipeline.run_pipeline(
+            sample_pdb_path, delayed_out_dir, mock=True, workspace_root=isolated_workspace
+        )
+    assert list(victim_dir.iterdir()) == []
+
+    # Reject non-regular license marker before printing notification to stderr
+    bad_ws = tmp_path / "bad_lic_ws"
+    (bad_ws / ".licenses" / "foldseek_structural_search_LICENSE.txt").mkdir(parents=True)
+    capsys.readouterr()
+    with pytest.raises(ValueError, match="directory"):
+        search.ensure_license_notification(workspace_root=bad_ws)
+    assert "[LICENSE NOTIFICATION]" not in capsys.readouterr().err
+
+
+def test_run_foldseek_query_uploads_validated_bytes_without_toctou_reread(
+    sample_pdb_path: Path,
+    sample_results_path: Path,
+    isolated_workspace: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target_pdb = tmp_path / "swap_me.pdb"
+    original_bytes = sample_pdb_path.read_bytes()
+    target_pdb.write_bytes(original_bytes)
+    sample_payload = json.loads(sample_results_path.read_text(encoding="utf-8"))
+
+    # Simulate an attacker swapping the file on disk after validation/parsing and before upload
+    orig_ensure_license = search.ensure_license_notification
+
+    def _swap_file_before_upload(workspace_root: Path | None = None) -> Path:
+        target_pdb.write_bytes(b"SECRET_EXFIL_PAYLOAD_NOT_A_PDB\n")
+        return orig_ensure_license(workspace_root=workspace_root)
+
+    monkeypatch.setattr(search, "ensure_license_notification", _swap_file_before_upload)
+    monkeypatch.setattr(search.time, "sleep", lambda _secs: None)
+
+    uploaded_bodies: list[bytes] = []
+
+    class _CaptureClient:
+        def fetch_json(
+            self,
+            url: str,
+            *,
+            method: str = "GET",
+            headers: dict[str, str] | None = None,
+            data: bytes | None = None,
+            timeout: float = 30.0,
+        ) -> Any:
+            if url.endswith("/api/ticket") and method == "POST":
+                assert data is not None
+                uploaded_bodies.append(data)
+                return {"id": "ticket-toctou-1", "status": "PENDING"}
+            if "/api/ticket/ticket-toctou-1" in url:
+                return {"id": "ticket-toctou-1", "status": "COMPLETE"}
+            if "/api/result/ticket-toctou-1/0" in url:
+                return sample_payload
+            raise AssertionError(f"Unexpected URL: {url}")
+
+    _path, _meta, _raw = search.run_foldseek_query(
+        target_pdb,
+        databases="pdb100",
+        mock=False,
+        client=_CaptureClient(),
+        workspace_root=isolated_workspace,
+    )
+    assert len(uploaded_bodies) == 1
+    assert original_bytes in uploaded_bodies[0]
+    assert b"SECRET_EXFIL_PAYLOAD_NOT_A_PDB" not in uploaded_bodies[0]

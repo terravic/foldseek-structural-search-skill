@@ -22,16 +22,21 @@
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 import math
+import os
 from pathlib import Path
 import re
+import stat
 import sys
-from typing import Any
+from typing import Any, Literal
 
 ALLOWED_EXTENSIONS: frozenset[str] = frozenset({".pdb", ".cif", ".mmcif"})
 MAX_EMBEDDED_ATOMS: int = 3500
 _MAX_SS_SPAN: int = 100_000
+_MAX_SS_RECORDS: int = 50_000
+_MAX_RES_SEQ_ABS: int = 1_000_000
 _BACKBONE_ATOMS: frozenset[str] = frozenset({"N", "CA", "C", "O", "CB"})
 _CIF_TOKEN_RE = re.compile(r"""(?:^|\s)(?:'(.*?)'|"(.*?)")(?=\s|$)|(\S+)""")
 
@@ -46,7 +51,10 @@ _RAW_SEQUENCE_HINT_RE = re.compile(r"^[ACDEFGHIKLMNPQRSTVWY]{12,}$", re.IGNORECA
 
 def validate_structure_file(file_path: str | Path) -> Path:
     """Validate that input points to an existing .pdb, .cif, or .mmcif coordinate file."""
-    raw = str(file_path).strip()
+    raw_full = str(file_path)
+    if "\x00" in raw_full:
+        raise ValueError("Input coordinate file path contains an embedded NUL byte.")
+    raw = raw_full.strip()
     if not raw:
         raise ValueError(
             "Empty input path provided. Foldseek strictly requires a local .pdb, .cif, or .mmcif file."
@@ -94,6 +102,34 @@ def validate_structure_file(file_path: str | Path) -> Path:
         raise ValueError(f"Coordinate file '{raw}' is empty (0 bytes).")
 
     return candidate
+
+
+def read_validated_structure_bytes(file_path: str | Path) -> tuple[Path, bytes]:
+    """Validate and read a regular non-empty coordinate file in a single open."""
+    candidate = validate_structure_file(file_path)
+    open_flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    fd = os.open(candidate, open_flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(
+                f"Input path '{file_path}' is a directory or special device, not a regular coordinate file."
+            )
+        if st.st_size == 0:
+            raise ValueError(f"Coordinate file '{file_path}' is empty (0 bytes).")
+    except BaseException:
+        os.close(fd)
+        raise
+    with os.fdopen(fd, "rb") as handle:
+        raw_bytes = handle.read()
+    if not raw_bytes:
+        raise ValueError(f"Coordinate file '{file_path}' is empty (0 bytes).")
+    return (candidate, raw_bytes)
 
 
 def _dist(a: dict[str, Any], b: dict[str, Any]) -> float:
@@ -186,10 +222,8 @@ class _CoordinateAccumulator:
             self._min_res_seq = res_seq
             self._max_res_seq = res_seq
         else:
-            if res_seq < self._min_res_seq:
-                self._min_res_seq = res_seq
-            if res_seq > self._max_res_seq:
-                self._max_res_seq = res_seq
+            self._min_res_seq = min(self._min_res_seq, res_seq)
+            self._max_res_seq = max(self._max_res_seq, res_seq)
 
         self.atom_count += 1
         self._bfactor_sum += bfac
@@ -209,9 +243,9 @@ class _CoordinateAccumulator:
         if atom_name == "O" and key not in self.o_by_res:
             self.o_by_res[key] = (rx, ry, rz)
 
-        is_ca = atom_name in ("CA", "P")
-        if (is_ca and key not in self.ca_by_res) or (not is_ca and key not in self.fallback_by_res):
-            atom_entry = {
+        trace_bucket = self.ca_by_res if atom_name in ("CA", "P") else self.fallback_by_res
+        if key not in trace_bucket:
+            trace_bucket[key] = {
                 "res": res_seq,
                 "chain": chain,
                 "resn": resn,
@@ -220,45 +254,32 @@ class _CoordinateAccumulator:
                 "z": rz,
                 "b": rb,
             }
-            if is_ca:
-                self.ca_by_res[key] = atom_entry
-            else:
-                self.fallback_by_res[key] = atom_entry
 
         # Online-bound atoms_list to <= 2 * MAX_EMBEDDED_ATOMS without changing _select_embedded_atoms output
         if atom_name in _BACKBONE_ATOMS:
-            if self._bb_kept < MAX_EMBEDDED_ATOMS:
-                self._bb_kept += 1
-                self.atoms_list.append(
-                    {
-                        "n": atom_name,
-                        "rn": resn,
-                        "c": chain,
-                        "r": res_seq,
-                        "x": rx,
-                        "y": ry,
-                        "z": rz,
-                        "b": rb,
-                        "e": elem_upper,
-                    }
-                )
+            if self._bb_kept >= MAX_EMBEDDED_ATOMS:
+                return
+            self._bb_kept += 1
         elif self._sc_kept < MAX_EMBEDDED_ATOMS - self._bb_kept:
             self._sc_kept += 1
-            self.atoms_list.append(
-                {
-                    "n": atom_name,
-                    "rn": resn,
-                    "c": chain,
-                    "r": res_seq,
-                    "x": rx,
-                    "y": ry,
-                    "z": rz,
-                    "b": rb,
-                    "e": elem_upper,
-                }
-            )
+        else:
+            return
 
-    def finalize(self, ss_map: dict[tuple[str, int], str]) -> dict[str, Any]:
+        self.atoms_list.append(
+            {
+                "n": atom_name,
+                "rn": resn,
+                "c": chain,
+                "r": res_seq,
+                "x": rx,
+                "y": ry,
+                "z": rz,
+                "b": rb,
+                "e": elem_upper,
+            }
+        )
+
+    def finalize(self, ss_index: _SecondaryStructureIndex) -> dict[str, Any]:
         ordered_keys = sorted(self.ca_by_res.keys() | self.fallback_by_res.keys())
         ca_trace: list[dict[str, Any]] = []
         for key in ordered_keys:
@@ -267,15 +288,23 @@ class _CoordinateAccumulator:
                 pt["ox"], pt["oy"], pt["oz"] = self.o_by_res[key]
             ca_trace.append(pt)
 
-        if not ss_map and ca_trace:
-            ss_map = _infer_ca_secondary_structure(ca_trace)
-
+        inferred_ss = (
+            _infer_ca_secondary_structure(ca_trace) if not ss_index and ca_trace else None
+        )
         for pt in ca_trace:
-            pt["ss"] = ss_map.get((pt["chain"], pt["res"]), "C")
+            pt["ss"] = (
+                inferred_ss.get((pt["chain"], pt["res"]), "C")
+                if inferred_ss is not None
+                else ss_index.lookup(pt["chain"], pt["res"])
+            )
 
         embedded_atoms = _select_embedded_atoms(self.atoms_list)
         for at in embedded_atoms:
-            at["ss"] = ss_map.get((at["c"], at["r"]), "C")
+            at["ss"] = (
+                inferred_ss.get((at["c"], at["r"]), "C")
+                if inferred_ss is not None
+                else ss_index.lookup(at["c"], at["r"])
+            )
 
         if self.atom_count:
             mean_b = round(self._bfactor_sum / self.atom_count, 2)
@@ -302,35 +331,141 @@ class _CoordinateAccumulator:
         }
 
 
+class _SecondaryStructureIndex:
+    """Compact interval-based secondary-structure index with HELIX-over-SHEET precedence."""
+
+    def __init__(self) -> None:
+        self._raw: dict[tuple[str, Literal["H", "E"]], list[tuple[int, int]]] = {}
+        self._merged: dict[tuple[str, Literal["H", "E"]], tuple[list[int], list[int]]] = {}
+        self._record_count = 0
+        self._finalized = False
+
+    def __bool__(self) -> bool:
+        return self._record_count > 0
+
+    def add_span(
+        self,
+        chain: str,
+        raw_start: str,
+        raw_end: str,
+        ss_code: Literal["H", "E"],
+    ) -> None:
+        if self._record_count >= _MAX_SS_RECORDS:
+            return
+        start_txt = raw_start.strip()
+        end_txt = raw_end.strip()
+        if not start_txt or not end_txt or len(start_txt) > 10 or len(end_txt) > 10:
+            return
+        try:
+            start_res = int(start_txt)
+            end_res = int(end_txt)
+        except ValueError:
+            return
+        if (
+            abs(start_res) > _MAX_RES_SEQ_ABS
+            or abs(end_res) > _MAX_RES_SEQ_ABS
+            or not (0 <= end_res - start_res <= _MAX_SS_SPAN)
+        ):
+            return
+        self._raw.setdefault((chain, ss_code), []).append((start_res, end_res))
+        self._record_count += 1
+        self._finalized = False
+
+    def _ensure_merged(self) -> None:
+        if self._finalized:
+            return
+        self._merged.clear()
+        for key, spans in self._raw.items():
+            spans.sort()
+            starts: list[int] = []
+            ends: list[int] = []
+            for start, end in spans:
+                if starts and start <= ends[-1] + 1:
+                    if end > ends[-1]:
+                        ends[-1] = end
+                else:
+                    starts.append(start)
+                    ends.append(end)
+            self._merged[key] = (starts, ends)
+        self._finalized = True
+
+    def lookup(self, chain: str, res_seq: int) -> str:
+        self._ensure_merged()
+        for code in ("H", "E"):
+            bucket = self._merged.get((chain, code))
+            if bucket is None:
+                continue
+            starts, ends = bucket
+            idx = bisect.bisect_right(starts, res_seq) - 1
+            if idx >= 0 and res_seq <= ends[idx]:
+                return code
+        return "C"
+
+
+_PDB_SS_SPECS: dict[str, tuple[slice, slice, slice, Literal["H", "E"]]] = {
+    "HELIX": (slice(19, 20), slice(21, 25), slice(33, 37), "H"),
+    "SHEET": (slice(21, 22), slice(22, 26), slice(33, 37), "E"),
+}
+
+
+def _parse_pdb_ss_record(
+    line: str,
+    record: str,
+    ss_index: _SecondaryStructureIndex,
+) -> None:
+    """Parse a PDB HELIX or SHEET header record into `ss_index`."""
+    if len(line) <= 33:
+        return
+    chain_slice, start_slice, end_slice, ss_code = _PDB_SS_SPECS[record]
+    chain = line[chain_slice].strip() or "A"
+    ss_index.add_span(chain, line[start_slice], line[end_slice], ss_code)
+
+
+def _parse_finite_coords(
+    raw_x: str,
+    raw_y: str,
+    raw_z: str,
+) -> tuple[float, float, float] | None:
+    """Parse `(x, y, z)` strings, returning None if any value is invalid or non-finite."""
+    try:
+        x = float(raw_x)
+        y = float(raw_y)
+        z = float(raw_z)
+    except ValueError:
+        return None
+    if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+        return None
+    return (x, y, z)
+
+
+def _infer_heavy_element(atom_name: str, raw_elem: str) -> str | None:
+    """Resolve uppercase element symbol, returning None for hydrogens and deuteriums."""
+    elem_upper = (raw_elem or atom_name.lstrip("0123456789")[:1]).upper()
+    return None if elem_upper in ("H", "D") else elem_upper
+
+
+def _parse_finite_bfactor(raw: str) -> float:
+    """Parse a B-factor/pLDDT string, defaulting missing or non-finite values to 0.0."""
+    stripped = raw.strip()
+    if not stripped:
+        return 0.0
+    try:
+        val = float(stripped)
+    except ValueError:
+        return 0.0
+    return val if math.isfinite(val) else 0.0
+
+
 def _parse_pdb_coordinates(text: str) -> dict[str, Any]:
     """Extract structural summary, secondary structure, C-alpha trace, and heavy atoms from PDB text."""
     acc = _CoordinateAccumulator()
-    ss_map: dict[tuple[str, int], str] = {}
+    ss_index = _SecondaryStructureIndex()
     saw_atoms_in_model = False
 
     for line in text.splitlines():
         record = line[:6].strip().upper()
-        if record == "HELIX" and len(line) > 33:
-            h_chain = line[19:20].strip() or "A"
-            try:
-                s_res = int(line[21:25].strip())
-                e_res = int(line[33:37].strip())
-                if 0 <= e_res - s_res <= _MAX_SS_SPAN:
-                    for r in range(s_res, e_res + 1):
-                        ss_map[(h_chain, r)] = "H"
-            except ValueError:
-                pass
-            continue
-        if record == "SHEET" and len(line) > 33:
-            s_chain = line[21:22].strip() or "A"
-            try:
-                s_res = int(line[22:26].strip())
-                e_res = int(line[33:37].strip())
-                if 0 <= e_res - s_res <= _MAX_SS_SPAN:
-                    for r in range(s_res, e_res + 1):
-                        ss_map.setdefault((s_chain, r), "E")
-            except ValueError:
-                pass
+        if record in _PDB_SS_SPECS:
+            _parse_pdb_ss_record(line, record, ss_index)
             continue
         if record == "ENDMDL":
             if saw_atoms_in_model:
@@ -343,20 +478,14 @@ def _parse_pdb_coordinates(text: str) -> dict[str, Any]:
         if alt_loc not in ("", "A", "1"):
             continue
 
-        try:
-            x = float(line[30:38].strip())
-            y = float(line[38:46].strip())
-            z = float(line[46:54].strip())
-        except ValueError:
+        coords = _parse_finite_coords(line[30:38], line[38:46], line[46:54])
+        if coords is None:
             continue
-        if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
-            continue
+        x, y, z = coords
 
         atom_name = line[12:16].strip()
-        inferred_elem = atom_name.lstrip("0123456789")[:1]
-        elem = (line[76:78].strip() if len(line) > 76 else "") or inferred_elem
-        elem_upper = elem.upper()
-        if elem_upper in ("H", "D"):
+        elem_upper = _infer_heavy_element(atom_name, line[76:78].strip())
+        if elem_upper is None:
             continue
 
         resn = line[17:20].strip() or "UNK"
@@ -366,15 +495,7 @@ def _parse_pdb_coordinates(text: str) -> dict[str, Any]:
         except ValueError:
             continue
         ins_code = line[26:27].strip()
-        bfac = 0.0
-        if len(line) > 60:
-            raw_bfac = line[60:66].strip()
-            if raw_bfac:
-                try:
-                    bfac_val = float(raw_bfac)
-                    bfac = bfac_val if math.isfinite(bfac_val) else 0.0
-                except ValueError:
-                    bfac = 0.0
+        bfac = _parse_finite_bfactor(line[60:66])
 
         saw_atoms_in_model = True
         acc.add_atom(
@@ -390,7 +511,7 @@ def _parse_pdb_coordinates(text: str) -> dict[str, Any]:
             bfac=bfac,
         )
 
-    return acc.finalize(ss_map)
+    return acc.finalize(ss_index)
 
 
 def _tokenize_cif_row(line: str) -> list[str]:
@@ -489,50 +610,33 @@ def _read_cif_loop_rows(lines: list[str], idx: int, n_cols: int) -> tuple[list[l
 def _parse_cif_ss_rows(
     rows: list[list[str]],
     col_map: dict[str, int],
-    is_helix_loop: bool,
-    ss_map: dict[tuple[str, int], str],
+    ss_code: Literal["H", "E"],
+    ss_index: _SecondaryStructureIndex,
 ) -> None:
-    type_col = col_map.get("_struct_conf.conf_type_id")
+    prefix = "_struct_conf" if ss_code == "H" else "_struct_sheet_range"
+    type_col = col_map.get("_struct_conf.conf_type_id") if ss_code == "H" else None
     c_col = _first_cif_col(
         col_map,
-        "_struct_conf.beg_auth_asym_id",
-        "_struct_conf.beg_label_asym_id",
-        "_struct_sheet_range.beg_auth_asym_id",
-        "_struct_sheet_range.beg_label_asym_id",
+        f"{prefix}.beg_auth_asym_id",
+        f"{prefix}.beg_label_asym_id",
     )
     s_col = _first_cif_col(
         col_map,
-        "_struct_conf.beg_label_seq_id",
-        "_struct_conf.beg_auth_seq_id",
-        "_struct_sheet_range.beg_label_seq_id",
-        "_struct_sheet_range.beg_auth_seq_id",
+        f"{prefix}.beg_label_seq_id",
+        f"{prefix}.beg_auth_seq_id",
     )
     e_col = _first_cif_col(
         col_map,
-        "_struct_conf.end_label_seq_id",
-        "_struct_conf.end_auth_seq_id",
-        "_struct_sheet_range.end_label_seq_id",
-        "_struct_sheet_range.end_auth_seq_id",
+        f"{prefix}.end_label_seq_id",
+        f"{prefix}.end_auth_seq_id",
     )
     if s_col is None or e_col is None:
         return
     for toks in rows:
-        if is_helix_loop and type_col is not None and not toks[type_col].upper().startswith("HELX"):
+        if type_col is not None and not toks[type_col].upper().startswith("HELX"):
             continue
-        ch = _cif_token(toks, c_col, "A")
-        try:
-            sr = int(toks[s_col])
-            er = int(toks[e_col])
-        except ValueError:
-            continue
-        if er < sr or (er - sr) > _MAX_SS_SPAN:
-            continue
-        if is_helix_loop:
-            for r in range(sr, er + 1):
-                ss_map[(ch, r)] = "H"
-        else:
-            for r in range(sr, er + 1):
-                ss_map.setdefault((ch, r), "E")
+        chain = _cif_token(toks, c_col, "A")
+        ss_index.add_span(chain, toks[s_col], toks[e_col], ss_code)
 
 
 def _parse_cif_atom_rows(
@@ -569,14 +673,10 @@ def _parse_cif_atom_rows(
                 continue
         if alt_col is not None and tokens[alt_col] not in (".", "?", "A", "1"):
             continue
-        try:
-            x = float(tokens[x_col])
-            y = float(tokens[y_col])
-            z = float(tokens[z_col])
-        except ValueError:
+        coords = _parse_finite_coords(tokens[x_col], tokens[y_col], tokens[z_col])
+        if coords is None:
             continue
-        if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
-            continue
+        x, y, z = coords
 
         raw_seq = _cif_token(
             tokens,
@@ -589,21 +689,13 @@ def _parse_cif_atom_rows(
             continue
 
         atom_name = _cif_token(tokens, atom_col, "CA")
-        elem = _cif_token(tokens, elem_col, atom_name.lstrip("0123456789")[:1])
-        elem_upper = elem.upper()
-        if elem_upper in ("H", "D"):
+        elem_upper = _infer_heavy_element(atom_name, _cif_token(tokens, elem_col, ""))
+        if elem_upper is None:
             continue
 
         chain = _cif_token(tokens, chain_col, "A")
         resn = _cif_token(tokens, comp_col, "UNK")
-        bfac = 0.0
-        raw_b = _cif_token(tokens, b_col, "")
-        if raw_b:
-            try:
-                bfac_val = float(raw_b)
-                bfac = bfac_val if math.isfinite(bfac_val) else 0.0
-            except ValueError:
-                bfac = 0.0
+        bfac = _parse_finite_bfactor(_cif_token(tokens, b_col, ""))
 
         acc.add_atom(
             chain=chain,
@@ -627,7 +719,7 @@ def _parse_cif_coordinates(text: str) -> dict[str, Any]:
     idx = 0
 
     acc = _CoordinateAccumulator()
-    ss_map: dict[tuple[str, int], str] = {}
+    ss_index = _SecondaryStructureIndex()
     first_model_num: str | None = None
 
     while idx < n_lines:
@@ -640,23 +732,28 @@ def _parse_cif_coordinates(text: str) -> dict[str, Any]:
             continue
 
         col_map = {h: pos for pos, h in enumerate(headers)}
-        is_helix_loop = any(h.startswith("_struct_conf.") for h in headers)
-        is_sheet_loop = any(h.startswith("_struct_sheet_range.") for h in headers)
-        if is_helix_loop or is_sheet_loop:
+        if any(h.startswith("_struct_conf.") for h in headers):
             rows, idx = _read_cif_loop_rows(lines, idx, len(headers))
-            _parse_cif_ss_rows(rows, col_map, is_helix_loop, ss_map)
+            _parse_cif_ss_rows(rows, col_map, "H", ss_index)
+        elif any(h.startswith("_struct_sheet_range.") for h in headers):
+            rows, idx = _read_cif_loop_rows(lines, idx, len(headers))
+            _parse_cif_ss_rows(rows, col_map, "E", ss_index)
         elif any(h.startswith("_atom_site.") for h in headers):
             rows, idx = _read_cif_loop_rows(lines, idx, len(headers))
             first_model_num = _parse_cif_atom_rows(rows, col_map, acc, first_model_num)
 
-    return acc.finalize(ss_map)
+    return acc.finalize(ss_index)
 
 
-def parse_structure_metadata(file_path: str | Path) -> dict[str, Any]:
-    """Parse a .pdb, .cif, or .mmcif file into dashboard metadata, all-atom records, and raw text."""
-    validated = validate_structure_file(file_path)
-    raw_text = validated.read_text(encoding="utf-8-sig", errors="replace")
-    suffix = validated.suffix.lower()
+def parse_structure_metadata_from_bytes(
+    file_path: Path,
+    raw_bytes: bytes,
+) -> dict[str, Any]:
+    """Parse pre-validated coordinate bytes into dashboard metadata, all-atom records, and raw text."""
+    if not raw_bytes:
+        raise ValueError(f"Coordinate file '{file_path}' is empty (0 bytes).")
+    raw_text = raw_bytes.decode("utf-8-sig", errors="replace")
+    suffix = file_path.suffix.lower()
     viewer_format = "pdb" if suffix == ".pdb" else "cif"
 
     parsed = (
@@ -667,12 +764,12 @@ def parse_structure_metadata(file_path: str | Path) -> dict[str, Any]:
 
     if parsed["atom_count"] == 0 or parsed["residue_count"] == 0:
         raise ValueError(
-            f"No valid macromolecular ATOM coordinate records found in '{validated.name}'. "
+            f"No valid macromolecular ATOM coordinate records found in '{file_path.name}'. "
             "Ensure the file contains standard 3D atomic coordinates."
         )
 
     return {
-        "filename": validated.name,
+        "filename": file_path.name,
         "extension": suffix,
         "viewer_format": viewer_format,
         "chains": parsed["chains"],
@@ -687,6 +784,12 @@ def parse_structure_metadata(file_path: str | Path) -> dict[str, Any]:
         "atoms": parsed["atoms"],
         "raw_coordinates": raw_text,
     }
+
+
+def parse_structure_metadata(file_path: str | Path) -> dict[str, Any]:
+    """Parse a .pdb, .cif, or .mmcif file into dashboard metadata, all-atom records, and raw text."""
+    validated, raw_bytes = read_validated_structure_bytes(file_path)
+    return parse_structure_metadata_from_bytes(validated, raw_bytes)
 
 
 def infer_target_structure_url(
